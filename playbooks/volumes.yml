@@ -87,7 +87,9 @@
 
           for target in {{ managed_mounts | join(' ') }}; do
               findmnt --noheadings --mountpoint "$target" >/dev/null 2>&1 && continue
-              if mount "$target" >/dev/null 2>&1; then
+              # nofail makes mount exit 0 even when the device is absent
+              mount "$target" >/dev/null 2>&1
+              if findmnt --noheadings --mountpoint "$target" >/dev/null 2>&1; then
                   logger -t mount-retry "mounted $target"
                   remounted="$remounted $target"
               fi
