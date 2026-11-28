@@ -334,6 +334,52 @@
               notifempty
           }
 
+    - name: Deploy the off-site photo verifier
+      copy:
+        src: ../scripts/verify_offsite_photos.py
+        dest: /usr/local/bin/verify-offsite-photos.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    # Seeded with the deploy time so the stale alert's clock starts now; never overwrites.
+    - name: Seed verifier metrics until the first run writes its own
+      copy:
+        dest: "{{ backup_metrics_dir }}/offsite_photos_verify.prom"
+        force: false
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          offsite_photos_verify_success 1
+          offsite_photos_verify_last_success_timestamp_seconds {{ ansible_date_time.epoch }}
+          offsite_photos_verify_mismatched_files 0
+
+    - name: Create verifier log file
+      file:
+        path: /var/log/backup-offsite-photos-verify.log
+        state: touch
+        owner: root
+        group: root
+        mode: "0644"
+        modification_time: preserve
+        access_time: preserve
+
+    - name: Setup weekly off-site photo verification
+      cron:
+        name: "Verify off-site photos against S3 ETags"
+        weekday: "0"
+        minute: "20"
+        hour: "12"
+        job: >-
+          AWS_SHARED_CREDENTIALS_FILE={{ offsite_aws_dir }}/credentials
+          AWS_CONFIG_FILE={{ offsite_aws_dir }}/config
+          nice -n 19 ionice -c3 /usr/local/bin/verify-offsite-photos.py
+          --bucket {{ offsite_backup_s3_bucket }}
+          --metrics-file {{ backup_metrics_dir }}/offsite_photos_verify.prom
+          >> /var/log/backup-offsite-photos-verify.log 2>&1
+        state: present
+
     - name: Setup daily cronjobs
       cron:
         name: "Off-site {{ item.name }} backup to S3"
