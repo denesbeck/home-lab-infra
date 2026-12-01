@@ -190,7 +190,7 @@ Run the master playbook to provision everything in the correct order:
 ansible-playbook playbooks/main.yml
 ```
 
-The master playbook executes in this order: system updates, volume mounts, Samba, Docker, NGINX, SSH hardening, UFW firewall, qBittorrent, Filebrowser, backup, monitoring, disk health, and Portainer.
+The master playbook executes in this order: system updates, volume mounts, Samba, Docker, NGINX, SSH hardening, UFW firewall, qBittorrent, Filebrowser (Quantum), backup, monitoring, disk health, and Portainer.
 
 ### Individual services
 
@@ -206,6 +206,8 @@ ansible-playbook playbooks/backup-vaultwarden.yml
 ansible-playbook playbooks/backup-offsite.yml
 ansible-playbook playbooks/cloudwatch-agent.yml
 ```
+
+> **Filebrowser first login:** 2FA is enforced, and Quantum 2.1.0 can't do the forced admin password change and 2FA setup in one login. Run `ansible-playbook playbooks/filebrowser-quantum.yml -e filebrowser_quantum_enforce_otp=false` once, change the password and set up 2FA under Profile → Security, then re-run without `-e`. The initial admin password is in `docker logs filebrowser-quantum`. Changing the TOTP secret in `vars/` locks out every enrolled user.
 
 > **Note:** Pi-hole, Jellyfin, Tailscale, Vaultwarden, UPS Monitor, Vaultwarden backup, off-site backup, and CloudWatch agent are not included in `main.yml` and must be run separately.
 
@@ -260,7 +262,7 @@ Four ext4 partitions are mounted via fstab (by UUID):
 |---|---|
 | `/mnt/private` | Private files (Samba + Filebrowser) |
 | `/mnt/photos` | Photo storage (Samba + Filebrowser + backup source) |
-| `/mnt/movies` | Media library (Samba + Filebrowser + Jellyfin + qBittorrent) |
+| `/mnt/movies` | Media library (Samba + Jellyfin + qBittorrent) |
 | `/mnt/backups` | Local snapshot destination (hardlinked rsync snapshots, 120 kept per source) |
 
 ## Backup
