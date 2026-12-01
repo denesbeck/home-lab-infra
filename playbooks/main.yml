@@ -8,7 +8,7 @@
 - import_playbook: ./ssh.yml
 - import_playbook: ./ufw.yml
 - import_playbook: ./qbittorrent.yml
-- import_playbook: ./filebrowser.yml
+- import_playbook: ./filebrowser-quantum.yml
 - import_playbook: ./backup.yml
 - import_playbook: ./monitoring.yml
 - import_playbook: ./disk-health.yml

@@ -86,7 +86,7 @@ graph TD
 | **Grafana** | Docker | `grafana.arcade-lab.io` | Monitoring dashboards |
 | **Prometheus** | Docker | `prometheus.arcade-lab.io` | Metrics collection |
 | **qBittorrent** | Docker | `qbittorrent.arcade-lab.io` | BitTorrent client |
-| **Filebrowser** | Docker | `filebrowser.arcade-lab.io` | Web-based file manager for movies, photos, and private storage |
+| **Filebrowser** | Docker | `filebrowser.arcade-lab.io` | Web-based file manager (FileBrowser Quantum) for photos and private storage |
 | **Jellyfin** | Docker | `jellyfin.arcade-lab.io` | Media server (4GB RAM, 4 CPU limit) |
 | **Vaultwarden** | Docker | `vaultwarden.arcade-lab.io` | Self-hosted Bitwarden-compatible password manager |
 | **NGINX** | Native | — | Reverse proxy with SSL for all services |
@@ -115,7 +115,8 @@ graph TD
 │   ├── cloudwatch-agent.yml  # CloudWatch heartbeat agent for DR failover detection
 │   ├── disk-health.yml      # Disk presence + SMART metrics for Prometheus
 │   ├── docker.yml           # Docker CE installation
-│   ├── filebrowser.yml      # Filebrowser container
+│   ├── filebrowser.yml      # Original Filebrowser container (superseded, kept for rollback)
+│   ├── filebrowser-quantum.yml # FileBrowser Quantum container (password + enforced 2FA)
 │   ├── jellyfin.yml         # Jellyfin media server container
 │   ├── monitoring.yml       # Prometheus/Grafana stack
 │   ├── nginx.yml            # NGINX reverse proxy + SSL
@@ -157,6 +158,7 @@ graph TD
 └── vars/                    # Variables (gitignored, contains secrets)
     ├── certbot.yml
     ├── filebrowser.yml
+    ├── filebrowser-quantum.yml
     ├── fstab.yml
     ├── containers.yml       # Container names and image tags (shared by all service playbooks)
     ├── jellyfin.yml
@@ -232,6 +234,7 @@ All variable files live in `vars/` and are gitignored to protect secrets. You ne
 | `vars/jellyfin.yml` | Timezone, paths, resource limits |
 | `vars/qbittorrent.yml` | Ports, paths, timezone |
 | `vars/filebrowser.yml` | Paths |
+| `vars/filebrowser-quantum.yml` | Paths, admin username, JWT and TOTP secrets |
 | `vars/portainer.yml` | Data path |
 | `vars/vaultwarden.yml` | Data path, port, AWS credentials, S3 bucket/region |
 | `vars/offsite-backup.yml` | Off-site S3 bucket/region, upload-only AWS credentials, age public key |

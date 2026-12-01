@@ -1,0 +1,106 @@
+---
+- name: Set up FileBrowser Quantum container
+  hosts: all
+  become: true
+  vars_files:
+    - ../vars/filebrowser-quantum.yml
+    - ../vars/containers.yml
+
+  tasks:
+    - name: Gather user ID
+      command: "id -u {{ ansible_user }}"
+      register: user_id
+      changed_when: false
+
+    - name: Gather group ID
+      command: "id -g {{ ansible_user }}"
+      register: group_id
+      changed_when: false
+
+    # Holds the user database (password hashes, encrypted TOTP secrets).
+    - name: Create FileBrowser Quantum directories
+      file:
+        path: "{{ item }}"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        state: directory
+        mode: "0750"
+      loop:
+        - "{{ filebrowser_quantum_base_path }}"
+        - "{{ filebrowser_quantum_data_path }}"
+
+    - name: Write FileBrowser Quantum config
+      copy:
+        dest: "{{ filebrowser_quantum_base_path }}/config.yaml"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0640"
+        content: |
+          server:
+            disableUpdateCheck: true
+            cacheDir: /home/filebrowser/data/tmp
+            cacheDirMaxSizeMB: 4096
+            database:
+              path: /home/filebrowser/data/database.sqlite
+            sources:
+              - path: /srv/photos
+                name: photos
+                config:
+                  defaultEnabled: true
+                  rules:
+                    - folderPath: /lost+found
+              - path: /srv/private
+                name: private
+                config:
+                  defaultEnabled: true
+                  private: true
+                  rules:
+                    - folderPath: /lost+found
+          auth:
+            tokenExpirationHours: {{ filebrowser_quantum_token_expiration_hours }}
+            methods:
+              password:
+                enabled: true
+                adminUsername: {{ filebrowser_quantum_admin_username }}
+                minLength: 12
+                signup: false
+                # 2.1.0 can't do a forced password change and 2FA setup in one login; pass -e filebrowser_quantum_enforce_otp=false for the first admin login
+                enforcedOtp: {{ filebrowser_quantum_enforce_otp | default(true) | bool | lower }}
+          http:
+            port: 80
+            externalUrl: https://filebrowser.arcade-lab.io
+            disableWebDAV: true
+            trustProxyHeaders: true
+            # nginx reaches the container through the default bridge gateway
+            trustedProxies:
+              - 172.17.0.1
+          frontend:
+            name: Filebrowser
+      register: filebrowser_quantum_config
+
+    # The old container holds 127.0.0.1:8080; its data in /home/filebrowser is left for rollback.
+    - name: Remove the original Filebrowser container
+      docker_container:
+        name: "{{ filebrowser_container_name }}"
+        state: absent
+
+    - name: Ensure FileBrowser Quantum container is running
+      docker_container:
+        name: "{{ filebrowser_quantum_container_name }}"
+        image: "{{ filebrowser_quantum_image }}"
+        state: started
+        restart: "{{ filebrowser_quantum_config.changed }}"
+        restart_policy: unless-stopped
+        user: "{{ user_id.stdout }}:{{ group_id.stdout }}"
+        published_ports:
+          - "127.0.0.1:8080:80"
+        env:
+          FILEBROWSER_CONFIG: /home/filebrowser/config.yaml
+          FILEBROWSER_JWT_TOKEN_SECRET: "{{ filebrowser_quantum_jwt_secret }}"
+          # Changing this locks out every user enrolled in 2FA.
+          FILEBROWSER_TOTP_SECRET: "{{ filebrowser_quantum_totp_secret }}"
+        volumes:
+          - "{{ filebrowser_quantum_base_path }}/config.yaml:/home/filebrowser/config.yaml:ro"
+          - "{{ filebrowser_quantum_data_path }}:/home/filebrowser/data"
+          - "{{ filebrowser_photos_path }}:/srv/photos"
+          - "{{ filebrowser_private_path }}:/srv/private"

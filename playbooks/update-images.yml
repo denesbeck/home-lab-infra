@@ -48,7 +48,7 @@
         - "{{ qbittorrent_image }}"
         - "{{ portainer_image }}"
         - "{{ pihole_image }}"
-        - "{{ filebrowser_image }}"
+        - "{{ filebrowser_quantum_image }}"
         - "{{ vaultwarden_image }}"
 
     - name: Pull latest images for monitoring stack
@@ -70,7 +70,7 @@
 - import_playbook: ./qbittorrent.yml
 - import_playbook: ./portainer.yml
 - import_playbook: ./pihole.yml
-- import_playbook: ./filebrowser.yml
+- import_playbook: ./filebrowser-quantum.yml
 - import_playbook: ./vaultwarden.yml
 
 - name: Clean up old images
