@@ -6,6 +6,10 @@
     - ../vars/filebrowser-quantum.yml
     - ../vars/containers.yml
 
+  vars:
+    # -e show_secrets=true to see task results that carry secrets
+    hide_secrets: "{{ not (show_secrets | default(false) | bool) }}"
+
   tasks:
     - name: Gather user ID
       command: "id -u {{ ansible_user }}"
@@ -104,3 +108,4 @@
           - "{{ filebrowser_quantum_data_path }}:/home/filebrowser/data"
           - "{{ filebrowser_photos_path }}:/srv/photos"
           - "{{ filebrowser_private_path }}:/srv/private"
+      no_log: "{{ hide_secrets }}"
