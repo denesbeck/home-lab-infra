@@ -89,6 +89,7 @@ graph TD
 | **Filebrowser** | Docker | `filebrowser.arcade-lab.io` | Web-based file manager (FileBrowser Quantum) for photos and private storage |
 | **Jellyfin** | Docker | `jellyfin.arcade-lab.io` | Media server (4GB RAM, 4 CPU limit) |
 | **Vaultwarden** | Docker | `vaultwarden.arcade-lab.io` | Self-hosted Bitwarden-compatible password manager |
+| **Keycloak** | Docker | `keycloak.arcade-lab.io` | Identity provider (GitHub login + local password/TOTP fallback); admin console tailnet-only |
 | **NGINX** | Native | — | Reverse proxy with SSL for all services |
 | **Samba** | Native | — | SMB3 file sharing (3 shares: private, photos, movies) |
 | **Tailscale** | Native | — | VPN with subnet routing for remote access |
@@ -118,6 +119,7 @@ graph TD
 │   ├── filebrowser.yml      # Original Filebrowser container (superseded, kept for rollback)
 │   ├── filebrowser-quantum.yml # FileBrowser Quantum container (password + enforced 2FA)
 │   ├── jellyfin.yml         # Jellyfin media server container
+│   ├── keycloak.yml         # Keycloak + Postgres, home-lab realm, GitHub identity provider
 │   ├── monitoring.yml       # Prometheus/Grafana stack
 │   ├── nginx.yml            # NGINX reverse proxy + SSL
 │   ├── pihole.yml           # Pi-hole DNS container
@@ -162,6 +164,7 @@ graph TD
     ├── fstab.yml
     ├── containers.yml       # Container names and image tags (shared by all service playbooks)
     ├── jellyfin.yml
+    ├── keycloak.yml
     ├── pihole.yml
     ├── portainer.yml
     ├── ssh.yml
@@ -201,6 +204,7 @@ ansible-playbook playbooks/pihole.yml
 ansible-playbook playbooks/jellyfin.yml
 ansible-playbook playbooks/tailscale.yml
 ansible-playbook playbooks/vaultwarden.yml
+ansible-playbook playbooks/keycloak.yml
 ansible-playbook playbooks/ups-monitor.yml
 ansible-playbook playbooks/backup-vaultwarden.yml
 ansible-playbook playbooks/backup-offsite.yml
@@ -209,7 +213,7 @@ ansible-playbook playbooks/cloudwatch-agent.yml
 
 > **Filebrowser first login:** 2FA is enforced, and Quantum 2.1.0 can't do the forced admin password change and 2FA setup in one login. Run `ansible-playbook playbooks/filebrowser-quantum.yml -e filebrowser_quantum_enforce_otp=false` once, change the password and set up 2FA under Profile → Security, then re-run without `-e`. The initial admin password is in `docker logs filebrowser-quantum`. Changing the TOTP secret in `vars/` locks out every enrolled user.
 
-> **Note:** Pi-hole, Jellyfin, Tailscale, Vaultwarden, UPS Monitor, Vaultwarden backup, off-site backup, and CloudWatch agent are not included in `main.yml` and must be run separately.
+> **Note:** Pi-hole, Jellyfin, Tailscale, Vaultwarden, Keycloak, UPS Monitor, Vaultwarden backup, off-site backup, and CloudWatch agent are not included in `main.yml` and must be run separately.
 
 ### Utility tasks
 
@@ -233,6 +237,7 @@ All variable files live in `vars/` and are gitignored to protect secrets. You ne
 | `vars/tailscale.yml` | Auth key, advertised routes |
 | `vars/containers.yml` | Container names and image tags for all Docker services |
 | `vars/pihole.yml` | DNS config, local DNS records, ports |
+| `vars/keycloak.yml` | Hostname, realm, Ansible bootstrap client secret, master admin and its initial password, DB password, realm username, GitHub OAuth app client ID/secret |
 | `vars/jellyfin.yml` | Timezone, paths, resource limits |
 | `vars/qbittorrent.yml` | Ports, paths, timezone |
 | `vars/filebrowser.yml` | Paths |

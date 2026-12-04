@@ -1,0 +1,266 @@
+---
+- name: Set up Keycloak
+  hosts: all
+  become: true
+  vars_files:
+    - ../vars/keycloak.yml
+    - ../vars/containers.yml
+
+  vars:
+    keycloak_admin_url: http://127.0.0.1:8180
+    keycloak_admin_users_url: "{{ keycloak_admin_url }}/admin/realms/{{ keycloak_realm }}/users"
+    # login events, kept 30 days
+    keycloak_events_expiration: 2592000
+    keycloak_auth_header:
+      Authorization: "Bearer {{ keycloak_token.json.access_token }}"
+    # -e show_secrets=true to see task results that carry secrets
+    hide_secrets: "{{ not (show_secrets | default(false) | bool) }}"
+
+  module_defaults:
+    group/community.general.keycloak:
+      auth_keycloak_url: "{{ keycloak_admin_url }}"
+      auth_realm: master
+      auth_client_id: "{{ keycloak_bootstrap_client_id }}"
+      auth_client_secret: "{{ keycloak_bootstrap_client_secret }}"
+
+  tasks:
+    # Postgres (uid 70 on alpine) owns its data dir; only the parent is ours.
+    - name: Create Keycloak directory
+      file:
+        path: "{{ keycloak_base_path }}"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        state: directory
+        mode: "0750"
+
+    - name: Create Keycloak network
+      docker_network:
+        name: keycloak
+
+    # POSTGRES_PASSWORD only applies when the data dir is first initialised.
+    - name: Ensure Keycloak database container is running
+      docker_container:
+        name: "{{ keycloak_db_container_name }}"
+        image: "{{ keycloak_db_image }}"
+        state: started
+        restart_policy: unless-stopped
+        networks:
+          - name: keycloak
+        env:
+          POSTGRES_DB: keycloak
+          POSTGRES_USER: keycloak
+          POSTGRES_PASSWORD: "{{ keycloak_db_password }}"
+        healthcheck:
+          test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
+          interval: 5s
+          timeout: 3s
+          retries: 10
+        volumes:
+          - "{{ keycloak_base_path }}/postgres:/var/lib/postgresql/data"
+      no_log: "{{ hide_secrets }}"
+
+    - name: Wait for the Keycloak database to be healthy
+      community.docker.docker_container_info:
+        name: "{{ keycloak_db_container_name }}"
+      register: keycloak_db_info
+      until: keycloak_db_info.container.State.Health.Status == "healthy"
+      retries: 30
+      delay: 2
+      no_log: "{{ hide_secrets }}"
+
+    - name: Ensure Keycloak container is running
+      docker_container:
+        name: "{{ keycloak_container_name }}"
+        image: "{{ keycloak_image }}"
+        command: start
+        state: started
+        restart_policy: unless-stopped
+        memory: 1536m
+        networks:
+          - name: keycloak
+        published_ports:
+          - "127.0.0.1:8180:8080"
+          # management port: health and metrics
+          - "127.0.0.1:8190:9000"
+        env:
+          KC_DB: postgres
+          KC_DB_URL: "jdbc:postgresql://{{ keycloak_db_container_name }}:5432/keycloak"
+          KC_DB_USERNAME: keycloak
+          KC_DB_PASSWORD: "{{ keycloak_db_password }}"
+          KC_HOSTNAME: "https://{{ keycloak_hostname }}"
+          KC_HTTP_ENABLED: "true"
+          KC_PROXY_HEADERS: xforwarded
+          KC_HEALTH_ENABLED: "true"
+          # only read on a fresh database
+          KC_BOOTSTRAP_ADMIN_CLIENT_ID: "{{ keycloak_bootstrap_client_id }}"
+          KC_BOOTSTRAP_ADMIN_CLIENT_SECRET: "{{ keycloak_bootstrap_client_secret }}"
+      no_log: "{{ hide_secrets }}"
+
+    - name: Wait for Keycloak to be ready
+      uri:
+        url: http://127.0.0.1:8190/health/ready
+      register: keycloak_health
+      until: keycloak_health.status == 200
+      retries: 30
+      delay: 5
+
+    - name: Get an admin token
+      uri:
+        url: "{{ keycloak_admin_url }}/realms/master/protocol/openid-connect/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          grant_type: client_credentials
+          client_id: "{{ keycloak_bootstrap_client_id }}"
+          client_secret: "{{ keycloak_bootstrap_client_secret }}"
+      register: keycloak_token
+      no_log: true
+
+    - name: Harden the master realm
+      community.general.keycloak_realm:
+        id: master
+        realm: master
+        brute_force_protected: true
+        failure_factor: 5
+        permanent_lockout: false
+        password_policy: "length(12) and notUsername(undefined)"
+        events_enabled: true
+        events_expiration: "{{ keycloak_events_expiration }}"
+
+    - name: Create the master console admins group
+      community.general.keycloak_group:
+        realm: master
+        name: console-admins
+
+    - name: Give the console admins group the admin role
+      community.general.keycloak_realm_rolemapping:
+        realm: master
+        group_name: console-admins
+        roles:
+          - name: admin
+
+    - name: Check whether the master admin exists
+      uri:
+        url: "{{ keycloak_admin_url }}/admin/realms/master/users?username={{ keycloak_master_admin_username | urlencode }}&exact=true"
+        headers: "{{ keycloak_auth_header }}"
+      register: keycloak_master_admin_lookup
+      no_log: "{{ hide_secrets }}"
+
+    # keycloak_user resends credentials on any update, so the initial password only goes in on creation
+    - name: Create the master admin
+      community.general.keycloak_user:
+        realm: master
+        username: "{{ keycloak_master_admin_username }}"
+        enabled: true
+        credentials: "{{ [] if keycloak_master_admin_lookup.json | length > 0 else [{'type': 'password', 'value': keycloak_master_admin_initial_password, 'temporary': true}] }}"
+        required_actions:
+          - CONFIGURE_TOTP
+        groups:
+          - name: console-admins
+            state: present
+      no_log: "{{ hide_secrets }}"
+
+    - name: Create the home-lab realm
+      community.general.keycloak_realm:
+        id: "{{ keycloak_realm }}"
+        realm: "{{ keycloak_realm }}"
+        display_name: Home Lab
+        enabled: true
+        registration_allowed: false
+        reset_password_allowed: false
+        remember_me: true
+        brute_force_protected: true
+        failure_factor: 5
+        permanent_lockout: false
+        events_enabled: true
+        events_expiration: "{{ keycloak_events_expiration }}"
+        # written the way Keycloak stores it, so re-runs don't report a change
+        password_policy: "length(12) and notUsername(undefined)"
+        otp_policy_type: totp
+        otp_policy_algorithm: HmacSHA1
+        otp_policy_digits: 6
+        otp_policy_period: 30
+
+    - name: Create the admins group
+      community.general.keycloak_group:
+        realm: "{{ keycloak_realm }}"
+        name: admins
+
+    # No password here: the first GitHub login prompts for a local password and TOTP as the fallback.
+    - name: Create the home-lab user
+      community.general.keycloak_user:
+        realm: "{{ keycloak_realm }}"
+        username: "{{ keycloak_user_username }}"
+        enabled: true
+        required_actions:
+          - UPDATE_PASSWORD
+          - CONFIGURE_TOTP
+        groups:
+          - name: admins
+            state: present
+
+    # Runs only for GitHub accounts not linked below, so unknown accounts are refused.
+    - name: Create the deny-unlinked-accounts first login flow
+      community.general.keycloak_authentication:
+        realm: "{{ keycloak_realm }}"
+        alias: deny unlinked accounts
+        providerId: basic-flow
+        authenticationExecutions:
+          - providerId: deny-access-authenticator
+            requirement: REQUIRED
+
+    - name: Create the GitHub identity provider and link the user
+      when: keycloak_github_client_id | length > 0
+      block:
+        - name: Create the GitHub identity provider
+          community.general.keycloak_identity_provider:
+            realm: "{{ keycloak_realm }}"
+            alias: github
+            display_name: GitHub
+            provider_id: github
+            enabled: true
+            trust_email: false
+            first_broker_login_flow_alias: deny unlinked accounts
+            config:
+              clientId: "{{ keycloak_github_client_id }}"
+              clientSecret: "{{ keycloak_github_client_secret }}"
+              syncMode: IMPORT
+
+        # keycloak_user's end_state has no id when nothing changed, so look it up
+        - name: Get the user's ID
+          uri:
+            url: "{{ keycloak_admin_users_url }}?username={{ keycloak_user_username | urlencode }}&exact=true"
+            headers: "{{ keycloak_auth_header }}"
+          register: keycloak_user_lookup
+          no_log: "{{ hide_secrets }}"
+
+        - name: Get the user's linked identities
+          uri:
+            url: "{{ keycloak_admin_users_url }}/{{ keycloak_user_lookup.json[0].id }}/federated-identity"
+            headers: "{{ keycloak_auth_header }}"
+          register: keycloak_user_links
+          no_log: "{{ hide_secrets }}"
+
+        # Linked by GitHub's numeric ID, which survives renames, instead of matching usernames.
+        - name: Link the user to their GitHub account
+          uri:
+            url: "{{ keycloak_admin_users_url }}/{{ keycloak_user_lookup.json[0].id }}/federated-identity/github"
+            method: POST
+            headers: "{{ keycloak_auth_header }}"
+            body_format: json
+            body:
+              identityProvider: github
+              userId: "{{ keycloak_user_github_id }}"
+              userName: "{{ keycloak_user_github_login }}"
+            status_code: 204
+          when: keycloak_user_links.json | selectattr('identityProvider', 'equalto', 'github') | list | length == 0
+          changed_when: true
+          no_log: "{{ hide_secrets }}"
+
+    - name: Warn that nobody can log in yet
+      debug:
+        msg: >-
+          keycloak_github_client_id is empty, so the GitHub provider and link were skipped.
+          {{ keycloak_user_username }} has no password yet and can't log in until the GitHub
+          OAuth app's client ID and secret are in vars/keycloak.yml and this playbook re-runs.
+      when: keycloak_github_client_id | length == 0

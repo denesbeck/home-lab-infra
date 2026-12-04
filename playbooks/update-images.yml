@@ -50,6 +50,8 @@
         - "{{ pihole_image }}"
         - "{{ filebrowser_quantum_image }}"
         - "{{ vaultwarden_image }}"
+        - "{{ keycloak_image }}"
+        - "{{ keycloak_db_image }}"
 
     - name: Pull latest images for monitoring stack
       command: docker compose pull
@@ -72,6 +74,7 @@
 - import_playbook: ./pihole.yml
 - import_playbook: ./filebrowser-quantum.yml
 - import_playbook: ./vaultwarden.yml
+- import_playbook: ./keycloak.yml
 
 - name: Clean up old images
   hosts: all
