@@ -58,6 +58,7 @@ graph TD
             G1["/mnt/private"]
             G2["/mnt/photos"]
             G3["/mnt/movies"]
+            G5["/mnt/downloads"]
             G4["/mnt/backups"]
         end
     end
@@ -70,9 +71,9 @@ graph TD
     B --> C
     C --> D
     D -->|127.0.0.1| E1 & E2 & E3 & E4 & E5 & E6 & E8
-    E5 --> G1 & G2 & G3
+    E5 --> G1 & G2
     E6 --> G3
-    E4 --> G3
+    E4 --> G5
     F1 --> G1 & G2 & G3
     E8 -->|hourly backup| H
 ```
@@ -232,7 +233,7 @@ All variable files live in `vars/` and are gitignored to protect secrets. You ne
 | File | Required Variables |
 |---|---|
 | `vars/certbot.yml` | Cloudflare email, API token |
-| `vars/fstab.yml` | Disk UUIDs and mount points |
+| `vars/fstab.yml` | fstab lines (device and mount point) for each volume |
 | `vars/ssh.yml` | SSH port, auth settings, timeouts |
 | `vars/tailscale.yml` | Auth key, advertised routes |
 | `vars/containers.yml` | Container names and image tags for all Docker services |
@@ -261,14 +262,17 @@ All variable files live in `vars/` and are gitignored to protect secrets. You ne
 
 ## Storage
 
-Four ext4 partitions are mounted via fstab (by UUID):
+Five ext4 LVM volumes are mounted via fstab (by LVM path). Four are on the `media` volume group (Seagate IronWolf 8 TB, USB), and the snapshots are on the NVMe, so they don't share a disk with what they back up:
 
-| Mount Point | Purpose |
-|---|---|
-| `/mnt/private` | Private files (Samba + Filebrowser) |
-| `/mnt/photos` | Photo storage (Samba + Filebrowser + backup source) |
-| `/mnt/movies` | Media library (Samba + Jellyfin + qBittorrent) |
-| `/mnt/backups` | Local snapshot destination (hardlinked rsync snapshots, 120 kept per source) |
+| Mount Point | Volume | Purpose |
+|---|---|---|
+| `/mnt/private` | `media/private` | Private files (Samba + Filebrowser) |
+| `/mnt/photos` | `media/photos` | Photo storage (Samba + Filebrowser + backup source) |
+| `/mnt/movies` | `media/movies` | Media library (Samba + Jellyfin) |
+| `/mnt/downloads` | `media/downloads` | qBittorrent downloads, kept apart so they can't fill the library |
+| `/mnt/backups` | `ubuntu-vg/backups` | Local snapshot destination (hardlinked rsync snapshots, 120 kept per source) |
+
+Grow a volume online with `sudo lvextend -r -L +100G media/<name>`.
 
 ## Backup
 
@@ -276,7 +280,7 @@ Four ext4 partitions are mounted via fstab (by UUID):
 
 **Vaultwarden backup:** An hourly cron job creates a consistent SQLite backup using `sqlite3 .backup` on the host, archives the full data directory, and uploads it to S3. Old backups are automatically expired by a 3-day S3 lifecycle rule (~72 restore points). AWS infrastructure (S3 bucket, IAM user, policy) is managed via Terraform in `terraform/`.
 
-**Off-site backup:** Cron jobs copy the *live* `/mnt/photos` and `/mnt/private` to S3, not the snapshots in `/mnt/backups`, which share one disk. Photos go file by file with `aws s3 sync` into Glacier Deep Archive (hourly at :05, about $0.35/month for 165 GB). Private is tarred, encrypted with [age](https://age-encryption.org) to a public key, and uploaded as a single Standard-IA object, but only when the tree has changed (10:50 UTC). The server holds no private key, so it can write that archive but never read it. The IAM key can list and upload but **not delete**, and the bucket is versioned, so overwritten objects stay recoverable for 180 days. The flip side is that files deleted locally are kept off-site. Each run writes `offsite_{photos,private}_backup_*` metrics for the alerts in `home-lab-monitoring`.
+**Off-site backup:** Cron jobs copy the *live* `/mnt/photos` and `/mnt/private` to S3, not the snapshots in `/mnt/backups`. Photos go file by file with `aws s3 sync` into Glacier Deep Archive (hourly at :05, about $0.35/month for 165 GB). Private is tarred, encrypted with [age](https://age-encryption.org) to a public key, and uploaded as a single Standard-IA object, but only when the tree has changed (10:50 UTC). The server holds no private key, so it can write that archive but never read it. The IAM key can list and upload but **not delete**, and the bucket is versioned, so overwritten objects stay recoverable for 180 days. The flip side is that files deleted locally are kept off-site. Each run writes `offsite_{photos,private}_backup_*` metrics for the alerts in `home-lab-monitoring`.
 
 Setup:
 

@@ -11,7 +11,7 @@
     # One entry per source. Everything else -- script, log, lock, metrics file,
     # snapshot prefix, metric prefix -- is derived from `name`, so the photos
     # job keeps the exact paths and metric names the alert rules already read.
-    # Sources live on the Seagate, the destination on the WD: a snapshot is
+    # Sources live on the IronWolf, the destination on the NVMe: a snapshot is
     # only worth having while the two are different physical disks.
     backup_jobs:
       # Snapshots every 6h, so 120 keeps the same 30 days of history as the old
