@@ -39,12 +39,12 @@ variable "cloudflare_api_token" {
 
 variable "failover_domain" {
   type        = string
-  description = "Domain name for the failover instance (e.g. vaultwarden-failover.arcade-lab.io)"
+  description = "Domain name for the failover instance (e.g. vaultwarden-failover.example.com)"
 }
 
 variable "cloudflare_zone" {
   type        = string
-  description = "Cloudflare zone (root domain, e.g. arcade-lab.io)"
+  description = "Cloudflare zone (root domain, e.g. example.com)"
 }
 
 variable "ec2_instance_type" {

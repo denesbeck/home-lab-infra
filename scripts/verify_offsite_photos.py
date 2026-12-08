@@ -16,7 +16,7 @@ import sys
 import time
 from datetime import datetime
 
-PART_SIZE = 8 * 1024 * 1024  # AWS CLI default multipart_threshold and multipart_chunksize
+PART_SIZE = 8 * 1024 * 1024
 EXCLUDED_NAMES = {".DS_Store", "Thumbs.db", "desktop.ini"}  # must match the sync excludes
 M = "offsite_photos_verify"
 
@@ -110,7 +110,6 @@ def main():
             "extra_objects": ("S3 objects with no local file (kept on purpose: the sync never deletes).", extra),
         })
 
-    # Shares the sync job's lock so an upload in progress can't show up as a mismatch.
     lock = open(a.lock, "a")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -138,7 +137,6 @@ def main():
         seen.add(key)
         st = os.stat(path)
         obj = remote.get(key)
-        # Exactly what `aws s3 sync` would upload next: missing, size differs, or local newer.
         if obj is None or obj[0] != st.st_size or st.st_mtime > obj[2]:
             pending += 1
             if pending <= a.max_listed:

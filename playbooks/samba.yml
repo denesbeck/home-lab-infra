@@ -15,8 +15,6 @@
         name: smbgroup
         state: present
 
-    # Samba-only service account: it authenticates against smbpasswd, never
-    # against PAM, so it has no need for an interactive login shell.
     - name: Create samba user and group
       user:
         name: smbuser
@@ -55,8 +53,6 @@
       notify:
         - Restart samba
 
-    # The samba package ships no logrotate rule here, and the stock one would
-    # not match the custom log path anyway.
     - name: Deploy logrotate rule for Samba logs
       copy:
         dest: /etc/logrotate.d/samba
@@ -78,8 +74,6 @@
               endscript
           }
 
-    # Cleans up the old %I%t.log backlog; anything not named log.* is from that
-    # scheme. No-op on every subsequent run.
     - name: Remove legacy per-connection Samba logs
       shell: |
         set -o pipefail

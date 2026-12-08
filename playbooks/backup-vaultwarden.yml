@@ -10,7 +10,6 @@
     backup_script_path: /usr/local/bin/backup-vaultwarden.sh
     backup_log_path: /var/log/backup-vaultwarden.log
     backup_tmp_path: /tmp/vaultwarden-backup
-    # Reuse Alertmanager's webhook so no secret lives in this repo.
     backup_webhook_file: /home/monitoring/alertmanager/discord_webhook
     backup_metrics_dir: /var/lib/node-exporter/textfile
     backup_metrics_file: /var/lib/node-exporter/textfile/vaultwarden_backup.prom
@@ -84,7 +83,6 @@
           [default]
           region = {{ vaultwarden_backup_s3_region }}
 
-    # Shared with the UPS monitor; created here so this playbook stands alone.
     - name: Ensure textfile collector directory exists
       file:
         path: "{{ backup_metrics_dir }}"
@@ -101,7 +99,6 @@
         group: root
         content: |
           #!/bin/bash
-          # -E so the ERR trap is inherited by functions and subshells.
           set -Eeuo pipefail
 
           DATA_PATH="{{ vaultwarden_data_path }}"
@@ -123,8 +120,6 @@
               awk -v k="$1" '$1 == k { v = $2 } END { print (v == "" ? 0 : v) }' "$METRICS_FILE"
           }
 
-          # Carried forward so a failed run does not erase the last-success
-          # timestamp the staleness alert reads.
           LAST_SUCCESS="$(read_metric vaultwarden_backup_last_success_timestamp_seconds)"
           LAST_SIZE="$(read_metric vaultwarden_backup_size_bytes)"
           PREV_RUN="$(read_metric vaultwarden_backup_last_run_timestamp_seconds)"
@@ -165,8 +160,6 @@
               rm -rf "$TMP_DIR"
           }
 
-          # Failures used to reach a log file and nowhere else. The stale
-          # last-success metric covers what this cannot: cron never firing.
           on_error() {
               local rc=$?
               local line="$1"
@@ -194,11 +187,6 @@
           mv "$TMP_DIR/db-backup.sqlite3" "$TMP_DIR/data/db.sqlite3"
           rm -f "$TMP_DIR/data/db.sqlite3-wal" "$TMP_DIR/data/db.sqlite3-shm"
 
-          # Stamp the backup with the Vaultwarden version that produced it.
-          # Schema migrations are forward-only: a newer binary upgrades an older
-          # DB, but an older binary cannot open a DB a newer one has migrated.
-          # The DR failover reads this file so it restores data and binary as a
-          # matched pair instead of gambling on whatever :latest is that day.
           VW_VERSION=$(docker inspect \
               --format '{{ '{{' }}index .Config.Labels "org.opencontainers.image.version"{{ '}}' }}' \
               "$CONTAINER" 2>/dev/null || echo "")
@@ -221,8 +209,6 @@
           LAST_SIZE="$(stat -c %s "$TMP_DIR/$BACKUP_FILE")"
           write_metrics 1
 
-          # PREV_RUN guard: on the first ever run every metric reads 0, which is
-          # not a recovery.
           if [ "$PREV_RUN" != "0" ] && [ "$PREV_SUCCESS" = "0" ]; then
               notify ":white_check_mark: **Vaultwarden backup recovered** on \`$HOST\` — upload succeeded again."
           fi
@@ -237,12 +223,6 @@
         group: root
         mode: "0644"
 
-    # Runs at :30, not :00. The daily `shutdown -r now` cron in backup.yml
-    # fires at 03:00, so an on-the-hour backup starts while the network is
-    # being torn down and dies at the S3 upload with "Could not connect to
-    # the endpoint URL" — observed 2026-08-08/09/11/14/18/30 and 09-08/11,
-    # always at exactly 030001. The next hourly run recovers, but the script
-    # is `set -euo pipefail` so the failure only ever reaches a log file.
     - name: Setup hourly backup cronjob
       cron:
         name: "Hourly Vaultwarden backup to S3"

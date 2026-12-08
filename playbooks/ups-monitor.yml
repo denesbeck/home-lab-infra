@@ -32,11 +32,6 @@
         content: |
           #!/bin/bash
 
-          # Power monitor script for UPS-protected server
-          # Pings the router every {{ ping_interval }} seconds. After {{ max_failures }} consecutive
-          # failed attempts, initiates a graceful shutdown (indicates
-          # power outage — router is off, server is running on UPS).
-
           set -euo pipefail
 
           ROUTER_IP="{{ router_ip }}"
@@ -44,7 +39,6 @@
           MAX_FAILURES={{ max_failures }}
           METRICS_FILE="{{ power_monitor_metrics_file }}"
 
-          # stdout only -- cron redirects to the log; tee'ing as well wrote every line twice.
           log_message() {
               echo "$(date '+%Y-%m-%d %H:%M:%S') - $1"
           }

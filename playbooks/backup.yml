@@ -8,23 +8,13 @@
     backup_metrics_dir: /var/lib/node-exporter/textfile
     backup_user: "{{ ansible_user }}"
     backup_group: "{{ ansible_user }}"
-    # One entry per source. Everything else -- script, log, lock, metrics file,
-    # snapshot prefix, metric prefix -- is derived from `name`, so the photos
-    # job keeps the exact paths and metric names the alert rules already read.
-    # Sources live on the IronWolf, the destination on the NVMe: a snapshot is
-    # only worth having while the two are different physical disks.
     backup_jobs:
-      # Snapshots every 6h, so 120 keeps the same 30 days of history as the old
-      # daily run. Hardlinked snapshots cost ~756K each, so depth is nearly free.
       - name: photos
         source: /mnt/photos
         retain: 120
-        # :15 clears both the 03:00 reboot and the Vaultwarden backup at :30.
         minute: "15"
         hour: "0,6,12,18"
         cron_name: "Photo backup"
-      # 258M across 433 files, so the copy is quick and the retention is free.
-      # :45 keeps it clear of photos at :15 and Vaultwarden at :30.
       - name: private
         source: /mnt/private
         retain: 120
@@ -57,7 +47,6 @@
         group: root
         content: |
           #!/bin/bash
-          # -E so the ERR trap is inherited by functions and subshells.
           set -Eeuo pipefail
 
           SOURCE="{{ item.source }}"
@@ -69,7 +58,6 @@
           TIMESTAMP=$(date +%Y%m%d%H%M%S)
           BACKUP_DIR="${BACKUP_BASE}/${PREFIX}_${TIMESTAMP}"
 
-          # stdout only -- cron redirects to the log; tee'ing as well wrote every line twice.
           log_message() {
               echo "$(date '+%Y-%m-%d %H:%M:%S') - $1"
           }
@@ -79,7 +67,6 @@
               awk -v k="$1" '$1 == k { v = $2 } END { print (v == "" ? 0 : v) }' "$METRICS_FILE"
           }
 
-          # Carried forward so a failed run keeps the timestamp the staleness alert reads.
           LAST_SUCCESS="$(read_metric {{ item.name }}_backup_last_success_timestamp_seconds)"
           LAST_SIZE="$(read_metric {{ item.name }}_backup_size_bytes)"
           LAST_FILES="$(read_metric {{ item.name }}_backup_file_count)"
@@ -118,20 +105,12 @@
 
           trap 'on_error $LINENO' ERR
 
-          # Runs must not overlap. A snapshot is sub-second while nothing has
-          # changed, but the run after a bulk import copies for real -- the
-          # 2026-09-16 full copy took 1h51m -- and a second rsync against the
-          # same source would race the first over LINK_DEST and rotation.
-          # Non-blocking: a skipped slot is not a failure, so it leaves the
-          # metrics alone and waits for the next one rather than queueing.
           exec 9>"$LOCK_FILE"
           if ! flock -n 9; then
               log_message "another run holds $LOCK_FILE - skipping this slot"
               exit 0
           fi
 
-          # `-d` is not a mount check: both paths exist as empty directories on the
-          # root filesystem when their USB enclosure is absent.
           require_mounted() {
               local target="$1"
               if ! findmnt --noheadings --mountpoint "$target" >/dev/null 2>&1; then
@@ -151,10 +130,6 @@
               exit 1
           fi
 
-          # Newest snapshot that actually holds files, used as the hardlink source:
-          # anything unchanged since then costs a link() instead of a copy. Chosen
-          # before $BACKUP_DIR exists so it cannot pick itself. A stale or partial
-          # reference is safe -- rsync just copies whatever does not match it.
           LINK_DEST=""
           while IFS= read -r candidate; do
               if [ -n "$(find "$candidate" -type f -print -quit 2>/dev/null)" ]; then
@@ -176,8 +151,6 @@
           mkdir -p "$BACKUP_DIR"
           chown {{ ansible_user }}:{{ ansible_user }} "$BACKUP_DIR"
 
-          # -v listed all 15k files every night even when every one was a link;
-          # --stats keeps the transfer summary without the per-file noise.
           if rsync "${RSYNC_OPTS[@]}" "$SOURCE/" "$BACKUP_DIR/"; then
               log_message "rsync completed to $BACKUP_DIR"
           else
@@ -187,7 +160,6 @@
               exit 1
           fi
 
-          # Rotation deletes real backups, so only run it on a complete snapshot.
           DST_FILES=$(find "$BACKUP_DIR" -type f | wc -l)
           if [ "$DST_FILES" -lt "$SRC_FILES" ]; then
               log_message "ERROR: snapshot has $DST_FILES of $SRC_FILES files - keeping it for inspection and refusing to rotate"
@@ -200,9 +172,6 @@
           LAST_FILES="$DST_FILES"
           log_message "Verified snapshot: $DST_FILES files, $LAST_SIZE bytes"
 
-          # An aborted run leaves an empty ${PREFIX}_* directory behind, and rotation
-          # counts by name, so it claims a slot and evicts a real backup -- which
-          # cost two good snapshots on 2026-09-16. Purge those before rotating.
           while IFS= read -r candidate; do
               if [ -z "$(find "$candidate" -type f -print -quit 2>/dev/null)" ]; then
                   log_message "Removing empty snapshot directory: $candidate"
@@ -212,7 +181,6 @@
 
           log_message "Starting backup rotation (keeping last $RETAIN)"
 
-          # Fixed-width ${PREFIX}_YYYYMMDDHHMMSS names, so reverse sort is newest-first.
           find "$BACKUP_BASE" -maxdepth 1 -type d -name "${PREFIX}_*" | \
               sort -r | \
               tail -n "+$((RETAIN + 1))" | \
@@ -245,8 +213,6 @@
       loop_control:
         label: "{{ item.name }}"
 
-    # The cron `name` is the marker Ansible matches on, so the old daily entry
-    # has to be retired by name or it would linger alongside the new schedule.
     - name: Remove superseded daily backup cronjob
       cron:
         name: "Daily photo backup"

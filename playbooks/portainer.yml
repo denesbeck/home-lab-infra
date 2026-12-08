@@ -7,8 +7,6 @@
     - ../vars/containers.yml
 
   tasks:
-    # Holds portainer.key and the TLS keypair under certs/, so the directory
-    # must not be world-traversable. See the equivalent note in vaultwarden.yml.
     - name: Create Portainer data directory
       file:
         path: "{{ portainer_data_path }}"

@@ -1,6 +1,4 @@
 ---
-# Off-site S3 copy of the live sources (not /mnt/backups, a local snapshot copy).
-# Restore: see "Off-site backup" in README.md.
 - name: Setup off-site S3 backup of photos and private
   hosts: all
   become: true
@@ -14,7 +12,6 @@
     offsite_aws_dir: /root/.aws/offsite-backup
     offsite_backup_max_bandwidth: "1MB/s"
     offsite_jobs:
-      # Clear of the :15/:30/:45 jobs. Hourly so uploads resume soon after boot.
       - name: photos
         kind: sync
         source: /mnt/photos
@@ -122,7 +119,6 @@
               awk -v k="$1" -v d="$default" '$1 == k { v = $2 } END { print (v == "" ? d : v) }' "$METRICS_FILE"
           }
 
-          # Carried forward so a failed run keeps the last-success timestamp.
           SUCCESS="$(read_metric ${M}_success 1)"
           LAST_SUCCESS="$(read_metric ${M}_last_success_timestamp_seconds)"
           FIRST_ATTEMPT="$(read_metric ${M}_first_attempt_timestamp_seconds)"
@@ -183,11 +179,9 @@
               exit 0
           fi
 
-          # An unplugged drive leaves an empty directory, so check the mount.
           findmnt --noheadings --mountpoint "$SOURCE" >/dev/null 2>&1 \
               || fail "$SOURCE is not a mounted filesystem - aborting"
 
-          # Written early so last_run moves during a long first upload.
           write_metrics "$SUCCESS"
 
           log_message "Starting off-site backup of $SOURCE to $DEST ($STORAGE_CLASS)"
@@ -211,7 +205,6 @@
           [ "$SRC_FILES" -gt 0 ] \
               || fail "$SOURCE is mounted but contains no files - aborting"
 
-          # No --delete: the copy is additive and the key cannot delete.
           aws s3 sync "$SOURCE/" "$DEST/" \
               --storage-class "$STORAGE_CLASS" \
               --no-progress \
@@ -220,7 +213,6 @@
 
           UPLOADED="$(grep -c '^upload:' "$TMP_DIR/sync.log" || true)"
 
-          # >=: files deleted locally stay off-site.
           REMOTE_FILES="$(aws s3 ls "$DEST/" --recursive | wc -l)"
           [ "$REMOTE_FILES" -ge "$SRC_FILES" ] \
               || fail "off-site has $REMOTE_FILES objects for $SRC_FILES source files - not marking this run verified"
@@ -239,7 +231,6 @@
           [ "$SRC_FILES" -gt 0 ] \
               || fail "$SOURCE is mounted but contains no files - aborting"
 
-          # Skip the upload when the tree is unchanged.
           FINGERPRINT="$(find "$SOURCE" -path "$SOURCE/lost+found" -prune -o -printf '%P\t%s\t%T@\t%m\n' \
               | LC_ALL=C sort | sha256sum | cut -d' ' -f1)"
 
@@ -286,7 +277,6 @@
       loop_control:
         label: "{{ item.name }}"
 
-    # Keeps the alerts from firing before the first run; never overwrites.
     - name: Seed metrics until the first run writes its own
       copy:
         dest: "{{ backup_metrics_dir }}/offsite_{{ item.name }}_backup.prom"
@@ -342,7 +332,6 @@
         group: root
         mode: "0755"
 
-    # Seeded with the deploy time so the stale alert's clock starts now; never overwrites.
     - name: Seed verifier metrics until the first run writes its own
       copy:
         dest: "{{ backup_metrics_dir }}/offsite_photos_verify.prom"

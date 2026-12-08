@@ -51,7 +51,6 @@ resource "aws_s3_bucket_lifecycle_configuration" "vaultwarden_backup" {
   }
 }
 
-# Off-site copy of /mnt/photos and /mnt/private.
 resource "aws_s3_bucket" "offsite_backup" {
   bucket = "home-lab-offsite-backup-${random_id.state_bucket_suffix.hex}"
 }
@@ -65,7 +64,6 @@ resource "aws_s3_bucket_public_access_block" "offsite_backup" {
   restrict_public_buckets = true
 }
 
-# The uploader cannot delete, only overwrite; versioning keeps what it overwrote.
 resource "aws_s3_bucket_versioning" "offsite_backup" {
   bucket = aws_s3_bucket.offsite_backup.id
 

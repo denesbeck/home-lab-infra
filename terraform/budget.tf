@@ -1,4 +1,3 @@
-# Catches a leaked upload key being used to store data at our expense.
 resource "aws_budgets_budget" "monthly" {
   name         = "home-lab-monthly"
   budget_type  = "COST"

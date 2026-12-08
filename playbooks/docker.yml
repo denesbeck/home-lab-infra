@@ -66,9 +66,6 @@
         groups: docker
         append: yes
 
-    # json-file keeps every container's stdout forever by default. Set on the
-    # daemon so it also covers the monitoring repo's compose containers. Applies
-    # at container creation only — existing ones convert when recreated.
     - name: Set daemon-wide container log rotation
       copy:
         dest: /etc/docker/daemon.json
@@ -104,10 +101,7 @@
           [Unit]
           Requires=network-online.target docker.socket
           After=network-online.target tailscaled.service
-          # StartLimitIntervalSec=0 disables systemd's start-rate limiter so
-          # Restart=always retries forever until the network is up. Without this,
-          # 3 fast ExecStartPre timeouts inside 60s tripped "start request repeated
-          # too quickly" and left the daemon permanently dead (2026-07-16 incident).
+          # no start-rate limit, so Restart=always retries until the network is up
           StartLimitIntervalSec=0
 
           [Service]
@@ -128,9 +122,6 @@
         state: started
         enabled: yes
 
-    # A restart takes every container down, Pi-hole included, so it is a LAN DNS
-    # outage. Only do it when config actually changed; the task above still
-    # guarantees the daemon is up.
     - name: Restart Docker service to pick up config changes
       service:
         name: docker

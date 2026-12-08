@@ -21,7 +21,6 @@
       register: group_id
       changed_when: false
 
-    # Holds the user database (password hashes, encrypted TOTP secrets).
     - name: Create FileBrowser Quantum directories
       file:
         path: "{{ item }}"
@@ -68,21 +67,19 @@
                 adminUsername: {{ filebrowser_quantum_admin_username }}
                 minLength: 12
                 signup: false
-                # 2.1.0 can't do a forced password change and 2FA setup in one login; pass -e filebrowser_quantum_enforce_otp=false for the first admin login
+                # false only for the first admin login (see README)
                 enforcedOtp: {{ filebrowser_quantum_enforce_otp | default(true) | bool | lower }}
           http:
             port: 80
             externalUrl: https://filebrowser.arcade-lab.io
             disableWebDAV: true
             trustProxyHeaders: true
-            # nginx reaches the container through the default bridge gateway
             trustedProxies:
               - 172.17.0.1
           frontend:
             name: Filebrowser
       register: filebrowser_quantum_config
 
-    # The old container holds 127.0.0.1:8080; its data in /home/filebrowser is left for rollback.
     - name: Remove the original Filebrowser container
       docker_container:
         name: "{{ filebrowser_container_name }}"

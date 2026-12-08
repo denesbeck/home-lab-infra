@@ -1,17 +1,5 @@
 ---
-# Host-level self-heal watchdog for the Docker daemon. Runs OUTSIDE Docker (as a
-# systemd timer) so it can recover the daemon the monitoring stack can't watch —
-# it also runs in Docker. On a down daemon it clears the latched failed state
-# (reset-failed) and restarts it; if that fails MAX_FAILURES times it reboots the
-# host (what fixed the 2026-07-16 wifi/docker race manually). Alerts Discord on
-# down / self-heal / recovery / reboot, reusing Alertmanager's webhook.
-#
-# It ALSO probes pihole DNS reachability once the daemon is healthy. The
-# 2026-07-18 Tailscale-IP boot race can leave pihole running & "healthy" (its
-# healthcheck probes 127.0.0.1 *inside* the container) but detached from the
-# bridge with no published ports — a total DNS outage the healthcheck can't see.
-# This is ALERT-ONLY: it never recreates pihole, it just Discord-pings so the
-# outage can be fixed manually (recreate via `ansible-playbook playbooks/pihole.yml`).
+# Restarts a failed Docker daemon (reboots as a last resort) and alerts when Pi-hole stops answering DNS.
 - name: Setup Docker self-heal watchdog
   hosts: all
   become: true
@@ -20,16 +8,13 @@
     - ../vars/pihole.yml
 
   vars:
-    # LAN IP the watchdog sends a probe query to (single source of truth: vars/pihole.yml).
     pihole_probe_ip: "{{ pihole_local_dns_ip }}"
     docker_watchdog_script_path: /usr/local/bin/docker-watchdog.sh
     docker_watchdog_state_dir: /var/lib/docker-watchdog
     docker_watchdog_log_path: /var/log/docker-watchdog.log
-    # Reuse Alertmanager's Discord webhook (single source of truth, no secret in
-    # this repo). Path is where the home-lab-monitoring repo is cloned.
     docker_watchdog_webhook_file: /home/monitoring/alertmanager/discord_webhook
-    docker_watchdog_max_failures: 3      # consecutive failed self-heal cycles before reboot
-    docker_watchdog_reboot_cooldown: 1800  # min seconds between reboots (anti-loop)
+    docker_watchdog_max_failures: 3
+    docker_watchdog_reboot_cooldown: 1800
 
   tasks:
     - name: Create watchdog state directory
@@ -67,11 +52,11 @@
           REBOOT_COOLDOWN={{ docker_watchdog_reboot_cooldown }}
           PIHOLE_PROBE_IP="{{ pihole_probe_ip }}"
 
-          STATE_FILE="$STATE_DIR/state"                 # OK | FAIL
+          STATE_FILE="$STATE_DIR/state"
           FAIL_FILE="$STATE_DIR/consecutive_failures"
           LAST_REBOOT_FILE="$STATE_DIR/last_reboot"
-          PIHOLE_STATE_FILE="$STATE_DIR/pihole_state"   # OK | FAIL
-          LINK_STATE_FILE="$STATE_DIR/link_state"       # UP | DOWN
+          PIHOLE_STATE_FILE="$STATE_DIR/pihole_state"
+          LINK_STATE_FILE="$STATE_DIR/link_state"
           HOST="$(hostname)"
 
           mkdir -p "$STATE_DIR"
@@ -93,12 +78,8 @@
               return 0
           }
 
-          # Is pihole answering DNS on the LAN IP? Queries pi.hole (served locally
-          # by FTL, no upstream needed), so this tests reachability of the listener
-          # itself — exactly the signature of the boot-race detach (no listener on
-          # :53 at all). Retries to ride out transient blips. Does NOT test upstream.
           pihole_dns_ok() {
-              command -v dig >/dev/null 2>&1 || return 0   # no dig -> can't probe, don't false-alert
+              command -v dig >/dev/null 2>&1 || return 0
               local i
               for i in 1 2 3; do
                   if dig +short +timeout=2 +tries=1 pi.hole @"$PIHOLE_PROBE_IP" >/dev/null 2>&1; then
@@ -109,32 +90,16 @@
               return 1
           }
 
-          # Is the LAN address the probe targets actually up? The probe reaches
-          # pihole by DNAT off the host's own LAN IP, so it only means anything
-          # while that IP is assigned and its link has carrier. A wifi carrier
-          # drop takes the address with it and every query fails — a network
-          # outage (known, accepted), not the boot-race detach this check exists
-          # to catch. Interface is derived from the IP so this survives a move
-          # to ethernet.
           probe_link_up() {
               local dev
               dev="$(ip -o -4 addr show | awk -v pfx="$PIHOLE_PROBE_IP/" 'index($4, pfx) == 1 { print $2; exit }')"
               [ -n "$dev" ] || return 1
-              # carrier is unreadable (EINVAL), not 0, while the iface is down.
               [ "$(cat "/sys/class/net/$dev/carrier" 2>/dev/null || echo 0)" = "1" ]
           }
 
-          # ALERT-ONLY pihole check. Runs when the daemon is healthy. Fires a
-          # Discord alert on OK->FAIL (with diagnostics) and a recovery note on
-          # FAIL->OK. Never recreates pihole — recovery is manual by design.
           check_and_alert_pihole() {
-              docker inspect pihole >/dev/null 2>&1 || return 0   # pihole not defined here -> skip
+              docker inspect pihole >/dev/null 2>&1 || return 0
 
-              # Hold the probe while the LAN link is down: it can only fail then,
-              # and the Discord notify would fail with it — which is how an outage
-              # used to surface as an unexplained "recovered" note once it ended.
-              # State is left untouched, so the next run with carrier judges pihole
-              # on its own merits.
               local prev_link cur_link
               prev_link="$(cat "$LINK_STATE_FILE" 2>/dev/null || echo UP)"
               if probe_link_up; then cur_link=UP; else cur_link=DOWN; fi
@@ -175,7 +140,6 @@
               exit 0
           fi
 
-          # --- docker is DOWN ---
           fails="$(cat "$FAIL_FILE" 2>/dev/null || echo 0)"
           fails=$((fails + 1))
           echo "$fails" >"$FAIL_FILE"
@@ -186,7 +150,6 @@
               notify ":rotating_light: **docker is DOWN** on \`$HOST\` — attempting self-heal (reset-failed + start)."
           fi
 
-          # Attempt self-heal: clear the latched failed state, then start.
           systemctl reset-failed docker.service 2>>"$LOG" || true
           systemctl start docker.service 2>>"$LOG" || true
           sleep 15
@@ -199,7 +162,6 @@
               exit 0
           fi
 
-          # Still down — escalate to reboot after MAX_FAILURES, rate-limited to avoid loops.
           if [ "$fails" -ge "$MAX_FAILURES" ]; then
               now=$(date +%s)
               last_reboot="$(cat "$LAST_REBOOT_FILE" 2>/dev/null || echo 0)"
@@ -242,8 +204,6 @@
           Description=Run the Docker self-heal watchdog every minute
 
           [Timer]
-          # Delay first run so docker.service's own boot sequence (wait_for_network
-          # + retries, up to ~2min) finishes before the watchdog intervenes.
           OnBootSec=3min
           OnUnitActiveSec=1min
           Unit=docker-watchdog.service

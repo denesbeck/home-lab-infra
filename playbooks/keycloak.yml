@@ -9,7 +9,6 @@
   vars:
     keycloak_admin_url: http://127.0.0.1:8180
     keycloak_admin_users_url: "{{ keycloak_admin_url }}/admin/realms/{{ keycloak_realm }}/users"
-    # login events, kept 30 days
     keycloak_events_expiration: 2592000
     keycloak_auth_header:
       Authorization: "Bearer {{ keycloak_token.json.access_token }}"
@@ -24,7 +23,6 @@
       auth_client_secret: "{{ keycloak_bootstrap_client_secret }}"
 
   tasks:
-    # Postgres (uid 70 on alpine) owns its data dir; only the parent is ours.
     - name: Create Keycloak directory
       file:
         path: "{{ keycloak_base_path }}"
@@ -37,7 +35,6 @@
       docker_network:
         name: keycloak
 
-    # POSTGRES_PASSWORD only applies when the data dir is first initialised.
     - name: Ensure Keycloak database container is running
       docker_container:
         name: "{{ keycloak_db_container_name }}"
@@ -80,7 +77,6 @@
           - name: keycloak
         published_ports:
           - "127.0.0.1:8180:8080"
-          # management port: health and metrics
           - "127.0.0.1:8190:9000"
         env:
           KC_DB: postgres
@@ -91,7 +87,6 @@
           KC_HTTP_ENABLED: "true"
           KC_PROXY_HEADERS: xforwarded
           KC_HEALTH_ENABLED: "true"
-          # only read on a fresh database
           KC_BOOTSTRAP_ADMIN_CLIENT_ID: "{{ keycloak_bootstrap_client_id }}"
           KC_BOOTSTRAP_ADMIN_CLIENT_SECRET: "{{ keycloak_bootstrap_client_secret }}"
       no_log: "{{ hide_secrets }}"
@@ -146,7 +141,7 @@
       register: keycloak_master_admin_lookup
       no_log: "{{ hide_secrets }}"
 
-    # keycloak_user resends credentials on any update, so the initial password only goes in on creation
+    # credentials only on creation: keycloak_user resends them on every update
     - name: Create the master admin
       community.general.keycloak_user:
         realm: master
@@ -174,7 +169,6 @@
         permanent_lockout: false
         events_enabled: true
         events_expiration: "{{ keycloak_events_expiration }}"
-        # written the way Keycloak stores it, so re-runs don't report a change
         password_policy: "length(12) and notUsername(undefined)"
         otp_policy_type: totp
         otp_policy_algorithm: HmacSHA1
@@ -186,7 +180,6 @@
         realm: "{{ keycloak_realm }}"
         name: admins
 
-    # No password here: the first GitHub login prompts for a local password and TOTP as the fallback.
     - name: Create the home-lab user
       community.general.keycloak_user:
         realm: "{{ keycloak_realm }}"
@@ -199,7 +192,6 @@
           - name: admins
             state: present
 
-    # Runs only for GitHub accounts not linked below, so unknown accounts are refused.
     - name: Create the deny-unlinked-accounts first login flow
       community.general.keycloak_authentication:
         realm: "{{ keycloak_realm }}"
@@ -226,7 +218,6 @@
               clientSecret: "{{ keycloak_github_client_secret }}"
               syncMode: IMPORT
 
-        # keycloak_user's end_state has no id when nothing changed, so look it up
         - name: Get the user's ID
           uri:
             url: "{{ keycloak_admin_users_url }}?username={{ keycloak_user_username | urlencode }}&exact=true"
@@ -241,7 +232,6 @@
           register: keycloak_user_links
           no_log: "{{ hide_secrets }}"
 
-        # Linked by GitHub's numeric ID, which survives renames, instead of matching usernames.
         - name: Link the user to their GitHub account
           uri:
             url: "{{ keycloak_admin_users_url }}/{{ keycloak_user_lookup.json[0].id }}/federated-identity/github"

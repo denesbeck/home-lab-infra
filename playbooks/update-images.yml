@@ -1,8 +1,5 @@
 ---
-# Vaultwarden holds the password vault and its schema migrations are one-way:
-# the new binary migrates db.sqlite3 in place on first start, and rolling the
-# image back afterwards will not open the migrated DB. Take a fresh restore
-# point before anything is upgraded, and abort the whole run if it fails.
+# Back up Vaultwarden first: its DB migrations can't be rolled back.
 - name: Snapshot Vaultwarden before upgrading any image
   hosts: all
   become: true
@@ -66,8 +63,6 @@
         chdir: /home/monitoring
       when: monitoring_pull.changed
 
-# Re-run per-service playbooks. docker_container compares image IDs strictly,
-# so containers are recreated only when the freshly pulled image differs.
 - import_playbook: ./jellyfin.yml
 - import_playbook: ./qbittorrent.yml
 - import_playbook: ./portainer.yml

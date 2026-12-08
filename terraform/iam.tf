@@ -27,7 +27,6 @@ resource "aws_iam_access_key" "vaultwarden_backup" {
   user = aws_iam_user.vaultwarden_backup.name
 }
 
-# Upload-only, no delete. Restores use the admin profile.
 resource "aws_iam_user" "offsite_backup" {
   name = "offsite-backup"
 }

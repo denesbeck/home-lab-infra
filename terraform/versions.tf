@@ -13,7 +13,6 @@ terraform {
     }
   }
 
-  # Uncomment after bootstrapping the state bucket (see README)
   backend "s3" {
     bucket  = "home-lab-terraform-state-a475fcee8baecef3"
     key     = "home-lab/terraform.tfstate"

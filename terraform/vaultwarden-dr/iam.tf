@@ -91,13 +91,11 @@ resource "aws_iam_role_policy" "lambda_failover" {
         Resource = "arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:*"
       },
       {
-        # Read the readiness marker the failover instance writes on success.
         Effect   = "Allow"
         Action   = ["s3:GetObject"]
         Resource = "arn:aws:s3:::${var.s3_backup_bucket}/failover-status/*"
       },
       {
-        # Create/clean up the one-time post-launch health-check schedule.
         Effect = "Allow"
         Action = [
           "scheduler:CreateSchedule",
@@ -107,7 +105,6 @@ resource "aws_iam_role_policy" "lambda_failover" {
         Resource = "arn:aws:scheduler:${var.aws_region}:${data.aws_caller_identity.current.account_id}:schedule/default/vw-dr-healthcheck-*"
       },
       {
-        # Pass the scheduler's invoke role when creating the schedule.
         Effect   = "Allow"
         Action   = ["iam:PassRole"]
         Resource = aws_iam_role.scheduler_invoke.arn
@@ -121,8 +118,6 @@ resource "aws_iam_role_policy" "lambda_failover" {
   })
 }
 
-# Role EventBridge Scheduler assumes to invoke the failover Lambda for the
-# delayed health check.
 resource "aws_iam_role" "scheduler_invoke" {
   name = "vaultwarden-dr-scheduler"
 

@@ -7,11 +7,6 @@
     - ../vars/containers.yml
 
   tasks:
-    # Holds db.sqlite3 and rsa_key.pem (JWT signing key), so the directory must
-    # not be world-traversable. "o=" on the directory is the durable control:
-    # Vaultwarden runs as root inside the container and recreates data files at
-    # runtime, so their individual modes drift, but nothing outside the owner
-    # can reach them through a 0750 parent.
     - name: Create Vaultwarden data directory
       file:
         path: "{{ vaultwarden_data_path }}"

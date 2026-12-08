@@ -39,8 +39,6 @@
         recurse: yes
       loop: "{{ managed_mounts }}"
 
-    # regexp matches the mount point (also a commented-out line) so changed
-    # devices or options replace the entry instead of appending a duplicate.
     - name: Add mounts to /etc/fstab
       lineinfile:
         path: /etc/fstab
@@ -50,9 +48,6 @@
         state: present
       loop: "{{ fstab_entries | dict2items }}"
 
-    # systemd never retries a mount whose device was absent at boot. Not
-    # x-systemd.automount: an autofs trigger resolves once at Docker bind-mount
-    # time and would hand containers an empty directory.
     - name: Create mount retry script
       copy:
         dest: "{{ mount_retry_script_path }}"
@@ -63,10 +58,7 @@
           #!/bin/bash
           set -uo pipefail
 
-          # Space separated rather than an array: the mount points are a fixed
-          # list from the playbook and contain no spaces, and bash's array-length
-          # syntax opens with the two characters Jinja reads as a comment, which
-          # breaks templating of this file.
+          # no bash arrays: their length syntax clashes with Jinja comments
           remounted=""
 
           for target in {{ managed_mounts | join(' ') }}; do
@@ -81,15 +73,7 @@
 
           [ -n "$remounted" ] || exit 0
 
-          # A Docker bind mount is resolved once, at container start, and is
-          # rprivate -- nothing that happens to the host mount afterwards reaches
-          # it. So a container that started while the enclosure was absent holds
-          # the empty directory on the root LV, and one that was running through a
-          # USB drop holds the detached filesystem. Both show an empty folder for
-          # as long as the container lives, silently: the mount is healthy on the
-          # host, so no filesystem alert has anything to fire on. Both cost
-          # filebrowser its photos and private folders on 2026-09-18. A restart is
-          # the only thing that re-resolves the bind.
+          # Docker binds resolve at container start, so restart containers using a remounted path
           command -v docker >/dev/null 2>&1 || exit 0
           docker info >/dev/null 2>&1 || exit 0
 
@@ -97,7 +81,6 @@
           for container in $(docker ps --format '{% raw %}{{.Names}}{% endraw %}' 2>/dev/null); do
               binds="$(docker inspect -f '{% raw %}{{range .Mounts}}{{if eq .Type "bind"}}{{println .Source}}{{end}}{{end}}{% endraw %}' "$container" 2>/dev/null)" || continue
               match=""
-              # A bind *under* a remounted path is just as stale as one on it.
               while IFS= read -r source; do
                   [ -n "$source" ] || continue
                   for target in $remounted; do

@@ -94,7 +94,6 @@
 
 
           def smart(device):
-              # -n standby: never spin up a sleeping disk just to read counters.
               p = subprocess.run(
                   ["smartctl", "-j", "-a", "-n", "standby", device],
                   capture_output=True, text=True,

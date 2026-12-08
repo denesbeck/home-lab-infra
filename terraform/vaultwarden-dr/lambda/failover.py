@@ -17,7 +17,6 @@ scheduler = boto3.client("scheduler")
 
 
 def handler(event, context):
-    # Delayed health-check invocation (from EventBridge Scheduler).
     if isinstance(event, dict) and event.get("action") == "healthcheck":
         return _handle_healthcheck(event)
 
@@ -30,8 +29,6 @@ def handler(event, context):
             return _handle_suppressed(reason)
         return _handle_failover(context)
     elif state == "OK":
-        # Teardown is never suppressed: if an instance is up, recovery must
-        # still terminate it and hand DNS back.
         return _handle_teardown()
     else:
         print(f"Ignoring state: {state}")
@@ -125,9 +122,6 @@ def _handle_failover(context):
     instance_id = response["Instances"][0]["InstanceId"]
     print(f"Launched failover instance: {instance_id}")
 
-    # Schedule an independent check that the instance actually finished
-    # provisioning. If user-data dies silently (hang / signal / crash), the
-    # instance never writes its readiness marker and this catches it.
     _schedule_healthcheck(instance_id, context.invoked_function_arn)
 
     alert_msg = (
@@ -184,8 +178,6 @@ def _handle_healthcheck(event):
 
     state = _instance_state(instance_id)
     if state not in ("pending", "running"):
-        # Instance was torn down (fast recovery) or never persisted -> not an
-        # outage of the failover itself. Stay quiet to avoid false alarms.
         print(f"Instance {instance_id} inactive (state={state}); no alert")
         return {"status": "inactive", "state": state, "instance_id": instance_id}
 
@@ -229,7 +221,6 @@ def _schedule_healthcheck(instance_id, function_arn):
         )
         print(f"Scheduled health check for {instance_id} at {run_at} UTC")
     except Exception as e:
-        # Never let a scheduling failure abort the actual failover launch.
         print(f"Failed to schedule health check: {e}")
 
 
@@ -274,9 +265,6 @@ def _get_ssm_param(name):
 
 
 def _get_tailscale_access_token():
-    # OAuth client credentials instead of an API access token: access tokens
-    # expire after at most 90 days, which silently killed the 2026-08-26
-    # failover with a 401. OAuth client secrets don't expire.
     client_id = _get_ssm_param(os.environ["SSM_TS_OAUTH_CLIENT_ID"])
     client_secret = _get_ssm_param(os.environ["SSM_TS_OAUTH_CLIENT_SECRET"])
 
@@ -353,7 +341,6 @@ NOTIFICATION_EMAIL="{{NOTIFICATION_EMAIL}}"
 
 exec > /var/log/user-data.log 2>&1
 
-# Resolve our own instance id up front (IMDSv2) so logs/markers are keyed by it.
 IMDS_TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
 INSTANCE_ID=$(curl -s -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
 REGION=$(curl -s -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" http://169.254.169.254/latest/meta-data/placement/region)
@@ -370,9 +357,6 @@ notify_discord() {
         "$DISCORD_WEBHOOK_URL" || true
 }
 
-# Continuously ship the log to S3 so it survives ANY death (error, hang that
-# trips the cloud-final service timeout, spot reclaim, SIGKILL). The on-error
-# handler used to be the only uploader, so a signal-kill lost the log entirely.
 ( while true; do flush_log; sleep 15; done ) &
 LOG_SHIPPER_PID=$!
 
@@ -392,20 +376,13 @@ trap on_signal TERM INT
 
 set -euo pipefail
 
-# Guard hang-prone steps with timeouts: a hang otherwise stalls until the
-# service is killed with no ERR trap. With `timeout`, a stall becomes a normal
-# non-zero exit that the ERR trap reports.
 timeout 300 dnf install -y docker nginx sqlite unzip tar gzip
 
 systemctl enable docker
 systemctl start docker
 
 curl -fsSL https://tailscale.com/install.sh | sh
-# --accept-dns=false is critical: the tailnet's global nameserver is the on-prem
-# Pi-hole, which is DOWN during a DR event (that's why we're failing over). If
-# Tailscale rewrites /etc/resolv.conf to point at it, every public DNS lookup
-# (S3, Cloudflare, certbot) dies. Keep the VPC resolver so failover stays
-# independent of the on-prem infra it's meant to replace.
+# keep the VPC resolver: the tailnet's DNS server is down during a failover
 timeout 120 tailscale up --authkey="$TAILSCALE_AUTH_KEY" --hostname=vaultwarden-failover --accept-dns=false
 
 LATEST_BACKUP=$(aws s3api list-objects-v2 \
@@ -423,11 +400,6 @@ mkdir -p /tmp/vaultwarden-restore
 aws s3 cp "s3://$S3_BACKUP_BUCKET/$LATEST_BACKUP" /tmp/vaultwarden-restore/backup.tar.gz
 tar -xzf /tmp/vaultwarden-restore/backup.tar.gz -C /tmp/vaultwarden-restore
 
-# Run the Vaultwarden version that produced this backup, not whatever :latest
-# happens to be on the day of the outage. Schema migrations are forward-only,
-# and :latest is the one unpinned moving part left in the DR path (the AMI is
-# pinned deliberately) - an untested upstream release would break the failover
-# at exactly the moment it is needed. The backup stamps its own version.
 VW_VERSION="latest"
 if [ -s /tmp/vaultwarden-restore/VAULTWARDEN_VERSION ]; then
     VW_VERSION=$(tr -d '[:space:]' < /tmp/vaultwarden-restore/VAULTWARDEN_VERSION)
@@ -439,9 +411,6 @@ mkdir -p /home/vaultwarden
 mv /tmp/vaultwarden-restore/data /home/vaultwarden/data
 rm -rf /tmp/vaultwarden-restore
 
-# A missing tag must not sink the failover. Falling back to :latest is the safe
-# direction (a newer binary migrates an older DB forward), but it means the
-# restore is no longer version-matched, so say so loudly.
 if ! timeout 300 docker pull "$VW_IMAGE"; then
     notify_discord "**[Vaultwarden DR]** :warning: Could not pull \`$VW_IMAGE\` recorded in the backup; falling back to \`vaultwarden/server:latest\`. The restore is no longer version-matched - verify the vault after it comes up."
     VW_IMAGE="vaultwarden/server:latest"
@@ -529,7 +498,6 @@ NGINXEOF
 
 systemctl restart nginx
 
-# Signal success to the health-check Lambda, then send the ready notification.
 echo "ready $(date -u +%FT%TZ) $INSTANCE_ID" | \
     aws s3 cp - "s3://${S3_BACKUP_BUCKET}/failover-status/${INSTANCE_ID}.ready" || true
 
