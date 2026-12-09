@@ -72,7 +72,7 @@ graph TD
     B --> C
     C --> D
     D -->|127.0.0.1| E1 & E2 & E3 & E4 & E5 & E6 & E8 & E9
-    E5 --> G1 & G2
+    E5 --> G1 & G2 & G3 & G5
     E6 --> G3
     E4 --> G5
     F1 --> G1 & G2 & G3
@@ -268,8 +268,8 @@ ext4 volumes on LVM, mounted via fstab:
 |---|---|
 | `/mnt/private` | Private files (Samba + Filebrowser) |
 | `/mnt/photos` | Photos (Samba + Filebrowser + backup source) |
-| `/mnt/movies` | Media library (Samba + Jellyfin) |
-| `/mnt/downloads` | qBittorrent downloads |
+| `/mnt/movies` | Media library (Samba + Jellyfin + Filebrowser) |
+| `/mnt/downloads` | qBittorrent downloads (Filebrowser) |
 | `/mnt/backups` | Local snapshots, on a different disk than their sources |
 
 ## Backup

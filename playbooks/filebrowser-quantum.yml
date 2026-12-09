@@ -59,6 +59,18 @@
                   private: true
                   rules:
                     - folderPath: /lost+found
+              - path: /srv/movies
+                name: movies
+                config:
+                  defaultEnabled: true
+                  rules:
+                    - folderPath: /lost+found
+              - path: /srv/downloads
+                name: downloads
+                config:
+                  defaultEnabled: true
+                  rules:
+                    - folderPath: /lost+found
           auth:
             tokenExpirationHours: {{ filebrowser_quantum_token_expiration_hours }}
             methods:
@@ -105,4 +117,6 @@
           - "{{ filebrowser_quantum_data_path }}:/home/filebrowser/data"
           - "{{ filebrowser_photos_path }}:/srv/photos"
           - "{{ filebrowser_private_path }}:/srv/private"
+          - "{{ filebrowser_movies_path }}:/srv/movies"
+          - "{{ filebrowser_downloads_path }}:/srv/downloads"
       no_log: "{{ hide_secrets }}"
