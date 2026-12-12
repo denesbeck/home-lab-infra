@@ -1,0 +1,342 @@
+---
+- name: Set up Immich
+  hosts: all
+  become: true
+  vars_files:
+    - ../vars/immich.yml
+    - ../vars/fstab.yml
+    - ../vars/containers.yml
+
+  vars:
+    # -e show_secrets=true to see task results that carry secrets
+    hide_secrets: "{{ not (show_secrets | default(false) | bool) }}"
+    backup_metrics_dir: /var/lib/node-exporter/textfile
+    immich_db_backup_path: /mnt/backups/immich-db
+    immich_db_backup_script: /usr/local/bin/backup-immich-db.sh
+    # 4 a day for 7 days
+    immich_db_backup_retain: 28
+    # a healthy dump is ~136 MB; anything this small is broken
+    immich_db_backup_min_bytes: 10000000
+    immich_db_env:
+      DB_HOSTNAME: "{{ immich_db_container_name }}"
+      DB_USERNAME: postgres
+      DB_PASSWORD: "{{ immich_db_password }}"
+      DB_DATABASE_NAME: immich
+      REDIS_HOSTNAME: "{{ immich_redis_container_name }}"
+      IMMICH_MACHINE_LEARNING_URL: "http://{{ immich_ml_container_name }}:3003"
+      TZ: "{{ immich_timezone }}"
+
+  tasks:
+    - name: Create the Immich logical volume
+      community.general.lvol:
+        vg: "{{ immich_vg }}"
+        lv: "{{ immich_lv }}"
+        size: "{{ immich_lv_size }}"
+        shrink: false
+
+    - name: Create the Immich filesystem
+      community.general.filesystem:
+        dev: "/dev/{{ immich_vg }}/{{ immich_lv }}"
+        fstype: ext4
+
+    - name: Create the Immich mount point
+      file:
+        path: "{{ immich_data_path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # same regexp and line as volumes.yml, so the two never fight over it
+    - name: Add the Immich mount to /etc/fstab
+      lineinfile:
+        path: /etc/fstab
+        regexp: '^#?\S+\s{{ immich_data_path }}\s'
+        line: "{{ immich_mount }}"
+        state: present
+
+    - name: Check whether the Immich volume is mounted
+      command: findmnt --noheadings --mountpoint {{ immich_data_path }}
+      register: immich_mounted
+      failed_when: false
+      changed_when: false
+
+    - name: Mount the Immich volume
+      command: mount {{ immich_data_path }}
+      when: immich_mounted.rc != 0
+
+    - name: Verify the Immich volume is mounted
+      command: findmnt --noheadings --mountpoint {{ immich_data_path }}
+      changed_when: false
+
+    - name: Create the Immich database and model cache directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0750"
+      loop:
+        - "{{ immich_base_path }}"
+        - "{{ immich_base_path }}/model-cache"
+
+    - name: Create the Immich network
+      docker_network:
+        name: immich
+
+    - name: Create the Immich database backup directory
+      file:
+        path: "{{ immich_db_backup_path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Ensure textfile collector directory exists
+      file:
+        path: "{{ backup_metrics_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy the Immich database backup script
+      copy:
+        dest: "{{ immich_db_backup_script }}"
+        owner: root
+        group: root
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          set -Eeuo pipefail
+
+          DEST="{{ immich_db_backup_path }}"
+          METRICS_FILE="{{ backup_metrics_dir }}/immich_db_backup.prom"
+          LOCK_FILE="/run/backup-immich-db.lock"
+          CONTAINER="{{ immich_db_container_name }}"
+          RETAIN={{ immich_db_backup_retain }}
+          MIN_BYTES={{ immich_db_backup_min_bytes }}
+          M="immich_db_backup"
+          OUT="$DEST/immich-db_$(date -u +%Y%m%dT%H%M%SZ).sql.gz"
+
+          trap 'rm -f "$OUT.tmp"' EXIT
+
+          log_message() {
+              echo "$(date '+%Y-%m-%d %H:%M:%S') - $1"
+          }
+
+          read_metric() {
+              [ -r "$METRICS_FILE" ] || { echo 0; return 0; }
+              awk -v k="$1" '$1 == k { v = $2 } END { print (v == "" ? 0 : v) }' "$METRICS_FILE"
+          }
+
+          LAST_SUCCESS="$(read_metric ${M}_last_success_timestamp_seconds)"
+          LAST_SIZE="$(read_metric ${M}_size_bytes)"
+
+          write_metrics() {
+              printf '%s\n' \
+                  "# HELP ${M}_success Whether the most recent Immich database dump succeeded (1 = yes, 0 = no)." \
+                  "# TYPE ${M}_success gauge" \
+                  "${M}_success $1" \
+                  "# HELP ${M}_last_run_timestamp_seconds Unix time of the most recent dump attempt." \
+                  "# TYPE ${M}_last_run_timestamp_seconds gauge" \
+                  "${M}_last_run_timestamp_seconds $(date +%s)" \
+                  "# HELP ${M}_last_success_timestamp_seconds Unix time of the last dump that passed verification. 0 = never." \
+                  "# TYPE ${M}_last_success_timestamp_seconds gauge" \
+                  "${M}_last_success_timestamp_seconds ${LAST_SUCCESS}" \
+                  "# HELP ${M}_size_bytes Compressed size of the last verified dump." \
+                  "# TYPE ${M}_size_bytes gauge" \
+                  "${M}_size_bytes ${LAST_SIZE}" \
+                  > "${METRICS_FILE}.tmp"
+              chmod 0644 "${METRICS_FILE}.tmp"
+              mv "${METRICS_FILE}.tmp" "$METRICS_FILE"
+          }
+
+          fail() {
+              log_message "ERROR: $1"
+              write_metrics 0
+              exit 1
+          }
+
+          on_error() {
+              local rc=$?
+              set +e
+              log_message "ERROR: dump failed with exit $rc at line $1"
+              write_metrics 0
+              exit "$rc"
+          }
+
+          trap 'on_error $LINENO' ERR
+
+          exec 9>"$LOCK_FILE"
+          flock -w 300 9 || fail "another dump held $LOCK_FILE for 5 minutes"
+
+          findmnt --noheadings --mountpoint /mnt/backups >/dev/null 2>&1 \
+              || fail "/mnt/backups is not a mounted filesystem"
+          [ "$(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$CONTAINER" 2>/dev/null)" = "true" ] \
+              || fail "$CONTAINER is not running"
+
+          log_message "Dumping $CONTAINER to $OUT"
+          docker exec "$CONTAINER" pg_dumpall --clean --if-exists --username=postgres | gzip -6 > "$OUT.tmp"
+
+          gzip -t "$OUT.tmp" || fail "the dump is not valid gzip"
+          grep -q "PostgreSQL database cluster dump complete" <<<"$(gzip -dc "$OUT.tmp" | tail -n 5)" \
+              || fail "the dump is truncated (no completion marker)"
+          SIZE="$(stat -c %s "$OUT.tmp")"
+          [ "$SIZE" -ge "$MIN_BYTES" ] || fail "the dump is only $SIZE bytes (minimum $MIN_BYTES)"
+
+          chmod 0600 "$OUT.tmp"
+          mv "$OUT.tmp" "$OUT"
+          LAST_SUCCESS="$(date +%s)"
+          LAST_SIZE="$SIZE"
+          log_message "Verified dump: $SIZE bytes"
+
+          find "$DEST" -maxdepth 1 -type f -name 'immich-db_*.sql.gz' | sort -r | tail -n "+$((RETAIN + 1))" \
+              | while IFS= read -r old; do
+                  log_message "Removing old dump: $old"
+                  rm -f "$old"
+              done
+
+          write_metrics 1
+          log_message "Immich database backup finished successfully"
+
+    - name: Create the Immich database backup log file
+      file:
+        path: /var/log/backup-immich-db.log
+        state: touch
+        owner: root
+        group: root
+        mode: "0644"
+        modification_time: preserve
+        access_time: preserve
+
+    - name: Rotate the Immich database backup log
+      copy:
+        dest: /etc/logrotate.d/backup-immich-db
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          /var/log/backup-immich-db.log {
+              monthly
+              rotate 6
+              compress
+              missingok
+              notifempty
+          }
+
+    # between the photo (:15) and private (:45) snapshots; daytime slots survive night power-offs
+    - name: Schedule the Immich database backup
+      cron:
+        name: "Immich database backup"
+        minute: "35"
+        hour: "0,6,12,18"
+        job: "{{ immich_db_backup_script }} >> /var/log/backup-immich-db.log 2>&1"
+        user: root
+
+    - name: Check whether the Immich database is already running
+      community.docker.docker_container_info:
+        name: "{{ immich_db_container_name }}"
+      register: immich_db_before
+      no_log: "{{ hide_secrets }}"
+
+    # every run, so an image bump can never touch an undumped database
+    - name: Back up the Immich database before changing any container
+      shell: "set -o pipefail; {{ immich_db_backup_script }} 2>&1 | tee -a /var/log/backup-immich-db.log"
+      args:
+        executable: /bin/bash
+      when: immich_db_before.exists and immich_db_before.container.State.Running
+      changed_when: true
+
+    - name: Ensure the Immich database container is running
+      docker_container:
+        name: "{{ immich_db_container_name }}"
+        image: "{{ immich_db_image }}"
+        state: started
+        restart_policy: unless-stopped
+        shm_size: 128m
+        networks:
+          - name: immich
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: "{{ immich_db_password }}"
+          POSTGRES_DB: immich
+          POSTGRES_INITDB_ARGS: "--data-checksums"
+        healthcheck:
+          test: ["CMD-SHELL", "pg_isready -U postgres -d immich"]
+          interval: 5s
+          timeout: 3s
+          retries: 10
+        volumes:
+          - "{{ immich_base_path }}/postgres:/var/lib/postgresql/data"
+      no_log: "{{ hide_secrets }}"
+
+    - name: Wait for the Immich database to be healthy
+      community.docker.docker_container_info:
+        name: "{{ immich_db_container_name }}"
+      register: immich_db_info
+      until: immich_db_info.container.State.Health.Status == "healthy"
+      retries: 30
+      delay: 2
+      no_log: "{{ hide_secrets }}"
+
+    - name: Ensure the Immich Redis container is running
+      docker_container:
+        name: "{{ immich_redis_container_name }}"
+        image: "{{ immich_redis_image }}"
+        state: started
+        restart_policy: unless-stopped
+        networks:
+          - name: immich
+        healthcheck:
+          test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+          interval: 10s
+          timeout: 3s
+          retries: 5
+
+    # also turn ML on/off under Administration → Settings → Machine Learning to match
+    - name: Ensure the Immich machine learning container is {{ 'running' if immich_ml_enabled | default(true) | bool else 'removed' }}
+      docker_container:
+        name: "{{ immich_ml_container_name }}"
+        image: "{{ immich_ml_image }}"
+        state: "{{ 'started' if immich_ml_enabled | default(true) | bool else 'absent' }}"
+        restart_policy: unless-stopped
+        memory: "{{ immich_ml_memory_limit }}"
+        memory_swap: "{{ immich_ml_memory_limit }}"
+        cpus: "{{ immich_ml_cpu_limit }}"
+        networks:
+          - name: immich
+        env:
+          MACHINE_LEARNING_MODEL_REVISION: v2
+          TZ: "{{ immich_timezone }}"
+        volumes:
+          - "{{ immich_base_path }}/model-cache:/cache"
+
+    - name: Ensure the Immich server container is running
+      docker_container:
+        name: "{{ immich_server_container_name }}"
+        image: "{{ immich_server_image }}"
+        state: started
+        restart_policy: unless-stopped
+        memory: "{{ immich_server_memory_limit }}"
+        memory_swap: "{{ immich_server_memory_limit }}"
+        cpus: "{{ immich_server_cpu_limit }}"
+        networks:
+          - name: immich
+        published_ports:
+          - "127.0.0.1:{{ immich_port }}:2283"
+        env: "{{ immich_db_env }}"
+        volumes:
+          - "{{ immich_data_path }}:/data"
+          # writable lets emptying the trash delete originals and adds .xmp sidecars on edits
+          - "{{ immich_photos_path }}:/mnt/photos{{ ':ro' if immich_photos_read_only | default(true) | bool else '' }}"
+          - /etc/localtime:/etc/localtime:ro
+      no_log: "{{ hide_secrets }}"
+
+    - name: Wait for the Immich server to be ready
+      uri:
+        url: "http://127.0.0.1:{{ immich_port }}/api/server/ping"
+      register: immich_ping
+      until: immich_ping.status == 200
+      retries: 30
+      delay: 5

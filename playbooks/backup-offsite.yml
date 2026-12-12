@@ -24,6 +24,16 @@
         storage_class: STANDARD_IA
         minute: "50"
         hour: "10"
+      # newest dump only; bucket versioning keeps the older ones for 180 days
+      - name: immich-db
+        kind: latest
+        source: /mnt/backups/immich-db
+        mount: /mnt/backups
+        pattern: "immich-db_*.sql.gz"
+        object: immich-db.sql.gz.age
+        storage_class: STANDARD_IA
+        minute: "50"
+        hour: "13"
 
   tasks:
     - name: Require the age recipient (public key) to be set
@@ -101,7 +111,8 @@
           STORAGE_CLASS="{{ item.storage_class }}"
           METRICS_FILE="{{ backup_metrics_dir }}/offsite_{{ item.name }}_backup.prom"
           LOCK_FILE="/run/backup-offsite-{{ item.name }}.lock"
-          M="offsite_{{ item.name }}_backup"
+          # metric names can't contain hyphens
+          M="offsite_{{ item.name | replace('-', '_') }}_backup"
 
           export AWS_SHARED_CREDENTIALS_FILE="{{ offsite_aws_dir }}/credentials"
           export AWS_CONFIG_FILE="{{ offsite_aws_dir }}/config"
@@ -179,8 +190,9 @@
               exit 0
           fi
 
-          findmnt --noheadings --mountpoint "$SOURCE" >/dev/null 2>&1 \
-              || fail "$SOURCE is not a mounted filesystem - aborting"
+          MOUNT="{{ item.mount | default(item.source) }}"
+          findmnt --noheadings --mountpoint "$MOUNT" >/dev/null 2>&1 \
+              || fail "$MOUNT is not a mounted filesystem - aborting"
 
           write_metrics "$SUCCESS"
 
@@ -222,6 +234,50 @@
           LAST_UPLOADED="$UPLOADED"
           LAST_SUCCESS="$(date +%s)"
           log_message "Verified: $SRC_FILES source files, $REMOTE_FILES objects off-site, $UPLOADED uploaded this run"
+          {% elif item.kind == 'latest' %}
+
+          OBJECT_KEY="$DEST/{{ item.object }}"
+          STATE_FILE="{{ offsite_state_dir }}/{{ item.name }}.latest"
+
+          LATEST="$(find "$SOURCE" -maxdepth 1 -type f -name '{{ item.pattern }}' -printf '%T@ %f\n' \
+              | sort -n | tail -n 1 | cut -d' ' -f2-)"
+          [ -n "$LATEST" ] || fail "no file matching {{ item.pattern }} in $SOURCE - aborting"
+          SRC_SIZE="$(stat -c %s "$SOURCE/$LATEST")"
+
+          remote_size() {
+              aws s3 ls "$OBJECT_KEY" | awk '{ print $3 }' || true
+          }
+
+          PREV_NAME=""; PREV_SIZE=""
+          if [ -r "$STATE_FILE" ]; then
+              read -r PREV_NAME PREV_SIZE < "$STATE_FILE" || true
+          fi
+
+          if [ "$LATEST" = "$PREV_NAME" ] && [ "$(remote_size)" = "$PREV_SIZE" ]; then
+              LAST_UPLOADED=0
+              LAST_FILES=1
+              LAST_SUCCESS="$(date +%s)"
+              log_message "$LATEST is already off-site ($PREV_SIZE bytes) - nothing to do"
+          else
+              log_message "Encrypting $LATEST ($SRC_SIZE bytes) to {{ offsite_backup_age_recipient }}"
+              age -r "{{ offsite_backup_age_recipient }}" -o "$TMP_DIR/latest.age" "$SOURCE/$LATEST"
+
+              SIZE="$(stat -c %s "$TMP_DIR/latest.age")"
+              log_message "Uploading $SIZE bytes to $OBJECT_KEY"
+              aws s3 cp "$TMP_DIR/latest.age" "$OBJECT_KEY" \
+                  --storage-class "$STORAGE_CLASS" --no-progress
+
+              REMOTE_SIZE="$(remote_size)"
+              [ "$REMOTE_SIZE" = "$SIZE" ] \
+                  || fail "off-site object is '$REMOTE_SIZE' bytes, uploaded $SIZE - not marking this run verified"
+
+              printf '%s %s\n' "$LATEST" "$SIZE" > "$STATE_FILE"
+              LAST_SIZE="$SIZE"
+              LAST_FILES=1
+              LAST_UPLOADED=1
+              LAST_SUCCESS="$(date +%s)"
+              log_message "Verified: $LATEST off-site as $SIZE bytes"
+          fi
           {% else %}
 
           ARCHIVE_KEY="$DEST/{{ item.name }}.tar.age"
@@ -285,13 +341,13 @@
         group: root
         mode: "0644"
         content: |
-          offsite_{{ item.name }}_backup_success 1
-          offsite_{{ item.name }}_backup_last_run_timestamp_seconds {{ ansible_date_time.epoch }}
-          offsite_{{ item.name }}_backup_last_success_timestamp_seconds 0
-          offsite_{{ item.name }}_backup_first_attempt_timestamp_seconds {{ ansible_date_time.epoch }}
-          offsite_{{ item.name }}_backup_size_bytes 0
-          offsite_{{ item.name }}_backup_file_count 0
-          offsite_{{ item.name }}_backup_uploaded_files 0
+          offsite_{{ item.name | replace('-', '_') }}_backup_success 1
+          offsite_{{ item.name | replace('-', '_') }}_backup_last_run_timestamp_seconds {{ ansible_date_time.epoch }}
+          offsite_{{ item.name | replace('-', '_') }}_backup_last_success_timestamp_seconds 0
+          offsite_{{ item.name | replace('-', '_') }}_backup_first_attempt_timestamp_seconds {{ ansible_date_time.epoch }}
+          offsite_{{ item.name | replace('-', '_') }}_backup_size_bytes 0
+          offsite_{{ item.name | replace('-', '_') }}_backup_file_count 0
+          offsite_{{ item.name | replace('-', '_') }}_backup_uploaded_files 0
       loop: "{{ offsite_jobs }}"
       loop_control:
         label: "{{ item.name }}"
@@ -354,20 +410,56 @@
         modification_time: preserve
         access_time: preserve
 
-    - name: Setup weekly off-site photo verification
+    - name: Remove the old weekly verification cronjob
       cron:
         name: "Verify off-site photos against S3 ETags"
-        weekday: "0"
-        minute: "20"
-        hour: "12"
-        job: >-
-          AWS_SHARED_CREDENTIALS_FILE={{ offsite_aws_dir }}/credentials
-          AWS_CONFIG_FILE={{ offsite_aws_dir }}/config
-          nice -n 19 ionice -c3 /usr/local/bin/verify-offsite-photos.py
-          --bucket {{ offsite_backup_s3_bucket }}
-          --metrics-file {{ backup_metrics_dir }}/offsite_photos_verify.prom
-          >> /var/log/backup-offsite-photos-verify.log 2>&1
-        state: present
+        state: absent
+
+    - name: Create the off-site photo verification service
+      copy:
+        dest: /etc/systemd/system/verify-offsite-photos.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Verify off-site photos against S3 ETags
+          Wants=network-online.target
+          After=network-online.target mnt-photos.mount
+
+          [Service]
+          Type=oneshot
+          Nice=19
+          IOSchedulingClass=idle
+          Environment=AWS_SHARED_CREDENTIALS_FILE={{ offsite_aws_dir }}/credentials
+          Environment=AWS_CONFIG_FILE={{ offsite_aws_dir }}/config
+          ExecStart=/bin/bash -c '/usr/local/bin/verify-offsite-photos.py --bucket {{ offsite_backup_s3_bucket }} --metrics-file {{ backup_metrics_dir }}/offsite_photos_verify.prom >> /var/log/backup-offsite-photos-verify.log 2>&1'
+
+    # Persistent: a Sunday missed while powered off runs at the next boot
+    - name: Create the off-site photo verification timer
+      copy:
+        dest: /etc/systemd/system/verify-offsite-photos.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Weekly off-site photo verification
+
+          [Timer]
+          OnCalendar=Sun *-*-* 12:20:00 UTC
+          Persistent=true
+          RandomizedDelaySec=10min
+
+          [Install]
+          WantedBy=timers.target
+
+    - name: Enable the off-site photo verification timer
+      systemd:
+        name: verify-offsite-photos.timer
+        enabled: true
+        state: started
+        daemon_reload: true
 
     - name: Setup daily cronjobs
       cron:

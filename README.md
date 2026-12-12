@@ -92,6 +92,7 @@ graph TD
 | **Jellyfin** | Docker | Media server |
 | **Vaultwarden** | Docker | Self-hosted Bitwarden-compatible password manager |
 | **Keycloak** | Docker | Identity provider (GitHub login with a local password + TOTP fallback) |
+| **Immich** | Docker | Photo and video library over `/mnt/photos` (timeline, search, faces, duplicates) |
 | **NGINX** | Native | Reverse proxy with SSL for all services |
 | **Samba** | Native | SMB3 file sharing |
 | **Tailscale** | Native | VPN with subnet routing for remote access |
@@ -121,6 +122,7 @@ graph TD
 │   ├── docker-watchdog.yml  # Docker daemon self-heal + Pi-hole DNS check
 │   ├── filebrowser.yml      # Original Filebrowser container (superseded, kept for rollback)
 │   ├── filebrowser-quantum.yml # FileBrowser Quantum container (password + enforced 2FA)
+│   ├── immich.yml           # Immich photo library (PoC: read-only over photos)
 │   ├── jellyfin.yml         # Jellyfin media server container
 │   ├── keycloak.yml         # Keycloak + Postgres, realm, GitHub identity provider
 │   ├── monitoring.yml       # Prometheus/Grafana stack
@@ -167,6 +169,7 @@ graph TD
     ├── filebrowser-quantum.yml
     ├── fstab.yml
     ├── containers.yml       # Container names and image tags (shared by all service playbooks)
+    ├── immich.yml
     ├── jellyfin.yml
     ├── keycloak.yml
     ├── pihole.yml
@@ -205,6 +208,7 @@ Run any service playbook independently:
 
 ```bash
 ansible-playbook playbooks/pihole.yml
+ansible-playbook playbooks/immich.yml
 ansible-playbook playbooks/jellyfin.yml
 ansible-playbook playbooks/tailscale.yml
 ansible-playbook playbooks/vaultwarden.yml
@@ -217,7 +221,7 @@ ansible-playbook playbooks/cloudwatch-agent.yml
 
 > **Filebrowser first login:** 2FA is enforced, and FileBrowser Quantum can't do the forced admin password change and 2FA setup in one login. Run `ansible-playbook playbooks/filebrowser-quantum.yml -e filebrowser_quantum_enforce_otp=false` once, change the password and set up 2FA under Profile → Security, then re-run without `-e`. The initial admin password is in the container logs. Changing the TOTP secret in `vars/` locks out every enrolled user.
 
-> **Note:** Pi-hole, Jellyfin, Tailscale, Vaultwarden, Keycloak, UPS Monitor, Vaultwarden backup, off-site backup, and CloudWatch agent are not included in `main.yml` and must be run separately.
+> **Note:** Pi-hole, Immich, Jellyfin, Tailscale, Vaultwarden, Keycloak, UPS Monitor, Vaultwarden backup, off-site backup, and CloudWatch agent are not included in `main.yml` and must be run separately.
 
 ### Utility tasks
 
@@ -242,6 +246,7 @@ All variable files live in `vars/` and are gitignored. You need to create these 
 | `vars/containers.yml` | Container names and image tags for all Docker services |
 | `vars/pihole.yml` | DNS config, local DNS records, ports |
 | `vars/keycloak.yml` | Hostname, realm, Ansible bootstrap client secret, master admin and its initial password, DB password, realm username, GitHub OAuth app client ID/secret |
+| `vars/immich.yml` | LV name and size, paths, DB password, resource limits |
 | `vars/jellyfin.yml` | Timezone, paths, resource limits |
 | `vars/qbittorrent.yml` | Ports, paths, timezone |
 | `vars/filebrowser.yml` | Paths |
@@ -270,15 +275,18 @@ ext4 volumes on LVM, mounted via fstab:
 | `/mnt/photos` | Photos (Samba + Filebrowser + backup source) |
 | `/mnt/movies` | Media library (Samba + Jellyfin + Filebrowser) |
 | `/mnt/downloads` | qBittorrent downloads (Filebrowser) |
-| `/mnt/backups` | Local snapshots, on a different disk than their sources |
+| `/mnt/backups` | Local snapshots and Immich database dumps, on a different disk than their sources |
+| `/mnt/immich` | Immich thumbnails and previews (regenerable, not backed up) |
 
 ## Backup
 
 **Local snapshots:** `rsync` snapshots `/mnt/photos` and `/mnt/private` into `/mnt/backups` on a schedule, hardlinking unchanged files against the previous snapshot and rotating old ones.
 
+**Immich database:** `backup-immich-db.sh` dumps the Immich database (`pg_dumpall`, gzip) into `/mnt/backups/immich-db` at 00:35, 06:35, 12:35 and 18:35 UTC, checks the dump is complete, and keeps 28 (7 days). `immich.yml` also runs it before touching any container, so an upgrade always starts from a fresh dump. Immich's own 02:00 backup is turned off in its settings because the server is often off at night.
+
 **Vaultwarden backup:** A cron job creates a consistent SQLite backup using `sqlite3 .backup`, archives the data directory, and uploads it to S3, where a lifecycle rule expires old backups. The S3 bucket, IAM user and policy are managed via Terraform in `terraform/`.
 
-**Off-site backup:** Cron jobs copy the live `/mnt/photos` and `/mnt/private` to S3. Photos are synced file by file into Glacier Deep Archive. Private is tarred, encrypted with [age](https://age-encryption.org) to a public key, and uploaded as a single object when it has changed. The server holds no private key, so it can write that archive but never read it. The IAM key can list and upload but not delete, and the bucket is versioned, so overwritten objects stay recoverable. Each run writes metrics for the alerts in `home-lab-monitoring`.
+**Off-site backup:** Cron jobs copy the live `/mnt/photos` and `/mnt/private` to S3. Photos are synced file by file into Glacier Deep Archive. Private is tarred, encrypted with [age](https://age-encryption.org) to a public key, and uploaded as a single object when it has changed. The newest Immich database dump is age-encrypted and uploaded daily as one object; versioning keeps the older ones. The server holds no private key, so it can write that archive but never read it. The IAM key can list and upload but not delete, and the bucket is versioned, so overwritten objects stay recoverable. Each run writes metrics for the alerts in `home-lab-monitoring`. A systemd timer checks every off-site photo against its S3 ETag on Sundays and catches up at the next boot if the server was off.
 
 Setup:
 
@@ -306,6 +314,9 @@ B=<offsite-bucket>
 # Private: one object, readable immediately
 aws s3 cp s3://$B/private/private.tar.age - | age -d -i offsite-backup.key | tar -C /mnt/private -xf -
 # Older versions: aws s3api list-object-versions --bucket $B --prefix private/
+
+# Immich database: newest dump; older ones via list-object-versions --prefix immich-db/
+aws s3 cp s3://$B/immich-db/immich-db.sql.gz.age - | age -d -i offsite-backup.key > immich-db.sql.gz
 
 # Photos: Deep Archive objects must be restored before download
 aws s3api list-objects-v2 --bucket $B --prefix photos/ --query 'Contents[].Key' --output text \

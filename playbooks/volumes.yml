@@ -13,12 +13,16 @@
       - /mnt/movies
       - /mnt/downloads
       - /mnt/backups
+      - /mnt/immich
+    # Immich's own data stays root-owned
+    chowned_mounts: "{{ managed_mounts | difference(['/mnt/immich']) }}"
     fstab_entries:
       /mnt/private: "{{ private_mount }}"
       /mnt/photos: "{{ photos_mount }}"
       /mnt/movies: "{{ movies_mount }}"
       /mnt/downloads: "{{ downloads_mount }}"
       /mnt/backups: "{{ backups_mount }}"
+      /mnt/immich: "{{ immich_mount }}"
 
   tasks:
     - name: Create directories
@@ -28,7 +32,7 @@
         owner: "{{ ansible_user }}"
         group: "{{ ansible_user }}"
         mode: "0755"
-      loop: "{{ managed_mounts }}"
+      loop: "{{ chowned_mounts }}"
 
     - name: Set permissions directories
       file:
@@ -37,7 +41,7 @@
         group: "{{ ansible_user }}"
         mode: "0755"
         recurse: yes
-      loop: "{{ managed_mounts }}"
+      loop: "{{ chowned_mounts }}"
 
     - name: Add mounts to /etc/fstab
       lineinfile:
