@@ -140,6 +140,7 @@ graph TD
 │   ├── ups-monitor.yml      # UPS power outage monitor
 │   └── volumes.yml          # Disk mounts via fstab
 ├── scripts/
+│   ├── restore-drill.sh     # Test-restore the Immich and Keycloak dumps
 │   ├── verify_offsite_photos.py # Off-site photo copy verification
 │   └── wait_for_network.sh  # Network readiness check for Docker
 ├── terraform/               # AWS infrastructure (S3, IAM)
@@ -287,10 +288,22 @@ ext4 volumes on LVM, mounted via fstab:
 
 **Keycloak database:** `backup-keycloak-db.sh` does the same for Keycloak (`pg_dump`) into `/mnt/backups/keycloak-db` at :40, keeping 120 (30 days). Restoring a dump keeps user IDs, so apps linked to Keycloak logins keep working; a rebuild from code would give every user a new ID. Both scripts come from `tasks/postgres-backup.yml`.
 
+**Restore drill:** `scripts/restore-drill.sh` (copy it to the server, run with `sudo`) restores the newest Immich and Keycloak dumps into throwaway databases, compares every table's row count with the live ones and drops the copies. Small differences are rows written since the dump, such as Keycloak login events. First run 2026-12-13: all 85 Immich tables matched; Keycloak differed only by 2 newer login events.
+
+Restore:
+
 ```bash
-# Restore a Keycloak dump
+# Immich: the script restores into immich_drill without the dump's cluster-level
+# statements; swap it in, keeping the old database until Immich looks right
+sudo IMMICH_DUMP=/mnt/backups/immich-db/immich-db_<time>.sql.gz ./restore-drill.sh --keep-immich
+docker stop immich-server immich-ml
+docker exec immich-db psql -U postgres -c 'ALTER DATABASE immich RENAME TO immich_old' -c 'ALTER DATABASE immich_drill RENAME TO immich'
+docker start immich-ml immich-server
+docker exec immich-db dropdb -U postgres immich_old
+
+# Keycloak
 docker stop keycloak
-gunzip -c /mnt/backups/keycloak-db/keycloak-db_<time>.sql.gz | docker exec -i keycloak-db psql -U keycloak -d keycloak
+sudo gunzip -c /mnt/backups/keycloak-db/keycloak-db_<time>.sql.gz | docker exec -i keycloak-db psql -U keycloak -d keycloak
 docker start keycloak
 ```
 
