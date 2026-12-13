@@ -222,6 +222,8 @@ ansible-playbook playbooks/cloudwatch-agent.yml
 
 > **Filebrowser first login:** 2FA is enforced, and FileBrowser Quantum can't do the forced admin password change and 2FA setup in one login. Run `ansible-playbook playbooks/filebrowser-quantum.yml -e filebrowser_quantum_enforce_otp=false` once, change the password and set up 2FA under Profile → Security, then re-run without `-e`. The initial admin password is in the container logs. Changing the TOTP secret in `vars/` locks out every enrolled user.
 
+> **Immich login:** `keycloak.yml` creates the `immich` OIDC client; Immich's side is set in its UI (Administration → Settings → Authentication → OAuth) with issuer `https://<keycloak-host>/realms/home-lab`, client `immich` and the secret from `vars/keycloak.yml`, auto-register off. A Keycloak user is linked to the Immich user with the same email on first login. Password login off locks out everyone, admin included; to get it back over SSH: `docker exec immich-server immich-admin enable-password-login`.
+
 > **Note:** Pi-hole, Immich, Jellyfin, Tailscale, Vaultwarden, Keycloak, UPS Monitor, Vaultwarden backup, off-site backup, and CloudWatch agent are not included in `main.yml` and must be run separately.
 
 ### Utility tasks
@@ -246,7 +248,7 @@ All variable files live in `vars/` and are gitignored. You need to create these 
 | `vars/tailscale.yml` | Auth key, advertised routes |
 | `vars/containers.yml` | Container names and image tags for all Docker services |
 | `vars/pihole.yml` | DNS config, local DNS records, ports |
-| `vars/keycloak.yml` | Hostname, realm, Ansible bootstrap client secret, master admin and its initial password, DB password, realm username, GitHub OAuth app client ID/secret |
+| `vars/keycloak.yml` | Hostname, realm, Ansible bootstrap client secret, master admin and its initial password, DB password, realm username, GitHub OAuth app client ID/secret, Immich URL and OIDC client secret |
 | `vars/immich.yml` | LV name and size, paths, DB password, resource limits |
 | `vars/jellyfin.yml` | Timezone, paths, resource limits |
 | `vars/qbittorrent.yml` | Ports, paths, timezone |

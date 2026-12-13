@@ -331,6 +331,29 @@
           changed_when: true
           no_log: "{{ hide_secrets }}"
 
+    - name: Create the Immich client
+      community.general.keycloak_client:
+        realm: "{{ keycloak_realm }}"
+        client_id: immich
+        name: Immich
+        protocol: openid-connect
+        public_client: false
+        client_authenticator_type: client-secret
+        secret: "{{ keycloak_immich_client_secret }}"
+        standard_flow_enabled: true
+        implicit_flow_enabled: false
+        direct_access_grants_enabled: false
+        service_accounts_enabled: false
+        consent_required: false
+        root_url: "{{ keycloak_immich_url }}"
+        base_url: /
+        redirect_uris:
+          - "{{ keycloak_immich_url }}/auth/login"
+          - "{{ keycloak_immich_url }}/user-settings"
+        attributes:
+          pkce.code.challenge.method: S256
+      no_log: "{{ hide_secrets }}"
+
     - name: Warn that nobody can log in yet
       debug:
         msg: >-
