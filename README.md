@@ -122,7 +122,7 @@ graph TD
 │   ├── docker-watchdog.yml  # Docker daemon self-heal + Pi-hole DNS check
 │   ├── filebrowser.yml      # Original Filebrowser container (superseded, kept for rollback)
 │   ├── filebrowser-quantum.yml # FileBrowser Quantum container (password + enforced 2FA)
-│   ├── immich.yml           # Immich photo library (PoC: read-only over photos)
+│   ├── immich.yml           # Immich photo library over /mnt/photos
 │   ├── jellyfin.yml         # Jellyfin media server container
 │   ├── keycloak.yml         # Keycloak + Postgres, realm, GitHub identity provider, DB dumps, health probe
 │   ├── monitoring.yml       # Prometheus/Grafana stack
@@ -221,16 +221,6 @@ ansible-playbook playbooks/cloudwatch-agent.yml
 ```
 
 > **Filebrowser first login:** 2FA is enforced, and FileBrowser Quantum can't do the forced admin password change and 2FA setup in one login. Run `ansible-playbook playbooks/filebrowser-quantum.yml -e filebrowser_quantum_enforce_otp=false` once, change the password and set up 2FA under Profile → Security, then re-run without `-e`. The initial admin password is in the container logs. Changing the TOTP secret in `vars/` locks out every enrolled user.
-
-> **Immich login:** `keycloak.yml` creates the `immich` OIDC client; Immich's side is set in its UI (Administration → Settings → Authentication → OAuth) with issuer `https://<keycloak-host>/realms/home-lab`, client `immich` and the secret from `vars/keycloak.yml`, auto-register off. A Keycloak user is linked to the Immich user with the same email on first login. Password login off locks out everyone, admin included; to get it back over SSH: `docker exec immich-server immich-admin enable-password-login`.
-
-> **Immich upgrade:** Immich is pinned and not in `update-images.yml`, because some releases require manual steps.
-> 1. Read the release notes for every version you skip, especially breaking changes.
-> 2. Compare the release's `docker-compose.yml` with `vars/containers.yml`: if its Valkey or Postgres image changed, copy the new tag and digest.
-> 3. Bump `immich_server_image` and `immich_ml_image` (always the same tag).
-> 4. `ansible-playbook playbooks/immich.yml --ask-become-pass`: it dumps the database first, recreates the containers, waits for the server and fails if the running version isn't the pinned one.
->
-> To roll back, restore the pre-upgrade dump from `/mnt/backups/immich-db` before starting the old version: database migrations only go forward.
 
 > **Note:** Pi-hole, Immich, Jellyfin, Tailscale, Vaultwarden, Keycloak, UPS Monitor, Vaultwarden backup, off-site backup, and CloudWatch agent are not included in `main.yml` and must be run separately.
 
@@ -352,6 +342,33 @@ aws s3 sync s3://$B/photos/ /mnt/photos/ --force-glacier-transfer
 ```
 
 **Vaultwarden DR failover:** A CloudWatch agent sends a heartbeat metric. If heartbeats stop, a CloudWatch alarm triggers a Lambda function that launches an EC2 spot instance, restores the latest S3 backup, connects to Tailscale, obtains a Let's Encrypt certificate via a Cloudflare DNS-01 challenge, points the DNS record at the instance, and serves Vaultwarden behind nginx with TLS. When heartbeats resume, the failover instance is terminated. Infrastructure is managed via Terraform in `terraform/vaultwarden-dr/`.
+
+## Immich
+
+Immich runs over `/mnt/photos` as an external library, reachable from the LAN and the tailnet only. Its own data (thumbnails, previews) lives on `/mnt/immich`, and Postgres and the ML model cache on the NVMe under `/home/immich`.
+
+**Library:** `immich_photos_read_only: false` mounts `/mnt/photos` writable, so duplicates can be removed: emptying Immich's trash (or its 30-day expiry) deletes the original file, and resolving duplicates writes `.xmp` sidecars next to the kept photo. Deleted files stay in the local snapshots for 30 days and in S3 for good. Set it to `true` to make Immich browse-only again.
+
+**Machine learning:** smart search, faces, OCR and duplicate detection. `immich_ml_enabled: false` removes the `immich-ml` container; turn ML off under Administration → Settings → Machine Learning too. Video transcoding is off (policy `disabled`), so the library isn't copied a second time; some HEVC clips may not play in every browser.
+
+**Resources:** 1 CPU each for the server and ML, so imports run slower instead of competing with Jellyfin. Memory stays at 4 GB for the server (it peaked at 3.7 GB during the first scan) and 3 GB for ML.
+
+**Login:** through Keycloak. `keycloak.yml` creates the `immich` OIDC client; Immich's side is set in its UI (Administration → Settings → Authentication → OAuth) with issuer `https://<keycloak-host>/realms/home-lab`, client `immich`, the secret from `vars/keycloak.yml`, and auto-register off (its default is on). A Keycloak user is linked to the Immich user with the same email on first login. Password login is off for everyone, admin included; to get it back over SSH when Keycloak is down:
+
+```bash
+docker exec immich-server immich-admin enable-password-login
+```
+
+**Upgrade:** Immich is pinned and not in `update-images.yml`, because some releases require manual steps.
+
+1. Read the release notes for every version you skip, especially breaking changes.
+2. Compare the release's `docker-compose.yml` with `vars/containers.yml`: if its Valkey or Postgres image changed, copy the new tag and digest.
+3. Bump `immich_server_image` and `immich_ml_image` (always the same tag).
+4. `ansible-playbook playbooks/immich.yml --ask-become-pass`: it dumps the database first, recreates the containers, waits for the server and fails if the running version isn't the pinned one.
+
+To roll back, restore the pre-upgrade dump from `/mnt/backups/immich-db` before starting the old version: database migrations only go forward.
+
+**Backup:** see [Backup](#backup): the database is dumped every 6 hours and copied to S3 daily; `/mnt/immich` is regenerable and not backed up.
 
 ## Monitoring
 
