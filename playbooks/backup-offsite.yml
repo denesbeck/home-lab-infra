@@ -34,6 +34,16 @@
         storage_class: STANDARD_IA
         minute: "50"
         hour: "13"
+      # ~80 KB, under STANDARD_IA's 128 KB billing minimum
+      - name: keycloak-db
+        kind: latest
+        source: /mnt/backups/keycloak-db
+        mount: /mnt/backups
+        pattern: "keycloak-db_*.sql.gz"
+        object: keycloak-db.sql.gz.age
+        storage_class: STANDARD
+        minute: "55"
+        hour: "13"
 
   tasks:
     - name: Require the age recipient (public key) to be set

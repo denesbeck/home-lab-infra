@@ -14,6 +14,7 @@
       Authorization: "Bearer {{ keycloak_token.json.access_token }}"
     # -e show_secrets=true to see task results that carry secrets
     hide_secrets: "{{ not (show_secrets | default(false) | bool) }}"
+    backup_metrics_dir: /var/lib/node-exporter/textfile
 
   module_defaults:
     group/community.general.keycloak:
@@ -34,6 +35,20 @@
     - name: Create Keycloak network
       docker_network:
         name: keycloak
+
+    - name: Set up the Keycloak database backup
+      import_tasks: ../tasks/postgres-backup.yml
+      vars:
+        pg_backup_name: keycloak-db
+        pg_backup_label: Keycloak database
+        pg_backup_container: "{{ keycloak_db_container_name }}"
+        pg_backup_command: pg_dump --clean --if-exists --username=keycloak --dbname=keycloak
+        pg_backup_marker: PostgreSQL database dump complete
+        pg_backup_minute: "40"
+        # 4 a day for 30 days; a dump is only ~80 KB
+        pg_backup_retain: 120
+        # anything this small is an empty or broken realm
+        pg_backup_min_bytes: 20000
 
     - name: Ensure Keycloak database container is running
       docker_container:
@@ -98,6 +113,75 @@
       until: keycloak_health.status == 200
       retries: 30
       delay: 5
+
+    - name: Deploy the Keycloak health probe
+      copy:
+        dest: /usr/local/bin/keycloak-health.sh
+        owner: root
+        group: root
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          set -uo pipefail
+
+          METRICS_FILE="{{ backup_metrics_dir }}/keycloak_health.prom"
+          READY=0
+          curl -sf --max-time 5 -o /dev/null http://127.0.0.1:8190/health/ready && READY=1
+
+          printf '%s\n' \
+              "# HELP keycloak_ready Whether Keycloak's /health/ready answered 200 (1 = yes, 0 = no)." \
+              "# TYPE keycloak_ready gauge" \
+              "keycloak_ready $READY" \
+              "# HELP keycloak_health_last_check_timestamp_seconds Unix time of the last probe." \
+              "# TYPE keycloak_health_last_check_timestamp_seconds gauge" \
+              "keycloak_health_last_check_timestamp_seconds $(date +%s)" \
+              > "${METRICS_FILE}.tmp"
+          chmod 0644 "${METRICS_FILE}.tmp"
+          mv "${METRICS_FILE}.tmp" "$METRICS_FILE"
+
+    - name: Create the Keycloak health probe service
+      copy:
+        dest: /etc/systemd/system/keycloak-health.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Probe Keycloak readiness for Prometheus
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/bin/keycloak-health.sh
+          NoNewPrivileges=true
+          PrivateTmp=true
+          ProtectHome=true
+          ProtectSystem=strict
+          ReadWritePaths={{ backup_metrics_dir }}
+
+    - name: Create the Keycloak health probe timer
+      copy:
+        dest: /etc/systemd/system/keycloak-health.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Probe Keycloak readiness every minute
+
+          [Timer]
+          OnBootSec=1min
+          OnUnitActiveSec=1min
+          AccuracySec=5s
+
+          [Install]
+          WantedBy=timers.target
+
+    - name: Enable the Keycloak health probe timer
+      systemd:
+        name: keycloak-health.timer
+        enabled: true
+        state: started
+        daemon_reload: true
 
     - name: Get an admin token
       uri:

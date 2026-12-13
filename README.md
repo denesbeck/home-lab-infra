@@ -124,7 +124,7 @@ graph TD
 │   ├── filebrowser-quantum.yml # FileBrowser Quantum container (password + enforced 2FA)
 │   ├── immich.yml           # Immich photo library (PoC: read-only over photos)
 │   ├── jellyfin.yml         # Jellyfin media server container
-│   ├── keycloak.yml         # Keycloak + Postgres, realm, GitHub identity provider
+│   ├── keycloak.yml         # Keycloak + Postgres, realm, GitHub identity provider, DB dumps, health probe
 │   ├── monitoring.yml       # Prometheus/Grafana stack
 │   ├── nginx.yml            # NGINX reverse proxy + SSL
 │   ├── pihole.yml           # Pi-hole DNS container
@@ -160,6 +160,7 @@ graph TD
 │       └── variables.tf     # Input variables
 ├── tasks/                   # Reusable task files
 │   ├── generate-password.yml
+│   ├── postgres-backup.yml  # Verified 6-hourly Postgres dump (Immich, Keycloak)
 │   ├── reset-docker.yml
 │   ├── restart.yml
 │   └── update-packages.yml
@@ -275,7 +276,7 @@ ext4 volumes on LVM, mounted via fstab:
 | `/mnt/photos` | Photos (Samba + Filebrowser + backup source) |
 | `/mnt/movies` | Media library (Samba + Jellyfin + Filebrowser) |
 | `/mnt/downloads` | qBittorrent downloads (Filebrowser) |
-| `/mnt/backups` | Local snapshots and Immich database dumps, on a different disk than their sources |
+| `/mnt/backups` | Local snapshots and Immich/Keycloak database dumps, on a different disk than their sources |
 | `/mnt/immich` | Immich thumbnails and previews (regenerable, not backed up) |
 
 ## Backup
@@ -284,9 +285,18 @@ ext4 volumes on LVM, mounted via fstab:
 
 **Immich database:** `backup-immich-db.sh` dumps the Immich database (`pg_dumpall`, gzip) into `/mnt/backups/immich-db` at 00:35, 06:35, 12:35 and 18:35 UTC, checks the dump is complete, and keeps 28 (7 days). `immich.yml` also runs it before touching any container, so an upgrade always starts from a fresh dump. Immich's own 02:00 backup is turned off in its settings because the server is often off at night.
 
+**Keycloak database:** `backup-keycloak-db.sh` does the same for Keycloak (`pg_dump`) into `/mnt/backups/keycloak-db` at :40, keeping 120 (30 days). Restoring a dump keeps user IDs, so apps linked to Keycloak logins keep working; a rebuild from code would give every user a new ID. Both scripts come from `tasks/postgres-backup.yml`.
+
+```bash
+# Restore a Keycloak dump
+docker stop keycloak
+gunzip -c /mnt/backups/keycloak-db/keycloak-db_<time>.sql.gz | docker exec -i keycloak-db psql -U keycloak -d keycloak
+docker start keycloak
+```
+
 **Vaultwarden backup:** A cron job creates a consistent SQLite backup using `sqlite3 .backup`, archives the data directory, and uploads it to S3, where a lifecycle rule expires old backups. The S3 bucket, IAM user and policy are managed via Terraform in `terraform/`.
 
-**Off-site backup:** Cron jobs copy the live `/mnt/photos` and `/mnt/private` to S3. Photos are synced file by file into Glacier Deep Archive. Private is tarred, encrypted with [age](https://age-encryption.org) to a public key, and uploaded as a single object when it has changed. The newest Immich database dump is age-encrypted and uploaded daily as one object; versioning keeps the older ones. The server holds no private key, so it can write that archive but never read it. The IAM key can list and upload but not delete, and the bucket is versioned, so overwritten objects stay recoverable. Each run writes metrics for the alerts in `home-lab-monitoring`. A systemd timer checks every off-site photo against its S3 ETag on Sundays and catches up at the next boot if the server was off.
+**Off-site backup:** Cron jobs copy the live `/mnt/photos` and `/mnt/private` to S3. Photos are synced file by file into Glacier Deep Archive. Private is tarred, encrypted with [age](https://age-encryption.org) to a public key, and uploaded as a single object when it has changed. The newest Immich and Keycloak database dumps are age-encrypted and uploaded daily, one object each; versioning keeps the older ones. The server holds no private key, so it can write that archive but never read it. The IAM key can list and upload but not delete, and the bucket is versioned, so overwritten objects stay recoverable. Each run writes metrics for the alerts in `home-lab-monitoring`. A systemd timer checks every off-site photo against its S3 ETag on Sundays and catches up at the next boot if the server was off.
 
 Setup:
 
@@ -317,6 +327,9 @@ aws s3 cp s3://$B/private/private.tar.age - | age -d -i offsite-backup.key | tar
 
 # Immich database: newest dump; older ones via list-object-versions --prefix immich-db/
 aws s3 cp s3://$B/immich-db/immich-db.sql.gz.age - | age -d -i offsite-backup.key > immich-db.sql.gz
+
+# Keycloak database: same, under keycloak-db/
+aws s3 cp s3://$B/keycloak-db/keycloak-db.sql.gz.age - | age -d -i offsite-backup.key > keycloak-db.sql.gz
 
 # Photos: Deep Archive objects must be restored before download
 aws s3api list-objects-v2 --bucket $B --prefix photos/ --query 'Contents[].Key' --output text \

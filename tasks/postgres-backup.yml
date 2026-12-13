@@ -1,0 +1,168 @@
+---
+# 6-hourly verified Postgres dump to /mnt/backups/<pg_backup_name>, plus a dump before
+# the caller changes any container. Expects: pg_backup_name, pg_backup_label,
+# pg_backup_container, pg_backup_command, pg_backup_marker, pg_backup_minute,
+# pg_backup_retain, pg_backup_min_bytes, backup_metrics_dir.
+- name: Create the {{ pg_backup_label }} backup directory
+  file:
+    path: "/mnt/backups/{{ pg_backup_name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Ensure textfile collector directory exists
+  file:
+    path: "{{ backup_metrics_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy the {{ pg_backup_label }} backup script
+  copy:
+    dest: "/usr/local/bin/backup-{{ pg_backup_name }}.sh"
+    owner: root
+    group: root
+    mode: "0755"
+    content: |
+      #!/bin/bash
+      set -Eeuo pipefail
+
+      DEST="/mnt/backups/{{ pg_backup_name }}"
+      METRICS_FILE="{{ backup_metrics_dir }}/{{ pg_backup_name | replace('-', '_') }}_backup.prom"
+      LOCK_FILE="/run/backup-{{ pg_backup_name }}.lock"
+      CONTAINER="{{ pg_backup_container }}"
+      RETAIN={{ pg_backup_retain }}
+      MIN_BYTES={{ pg_backup_min_bytes }}
+      M="{{ pg_backup_name | replace('-', '_') }}_backup"
+      OUT="$DEST/{{ pg_backup_name }}_$(date -u +%Y%m%dT%H%M%SZ).sql.gz"
+
+      trap 'rm -f "$OUT.tmp"' EXIT
+
+      log_message() {
+          echo "$(date '+%Y-%m-%d %H:%M:%S') - $1"
+      }
+
+      read_metric() {
+          [ -r "$METRICS_FILE" ] || { echo 0; return 0; }
+          awk -v k="$1" '$1 == k { v = $2 } END { print (v == "" ? 0 : v) }' "$METRICS_FILE"
+      }
+
+      LAST_SUCCESS="$(read_metric ${M}_last_success_timestamp_seconds)"
+      LAST_SIZE="$(read_metric ${M}_size_bytes)"
+
+      write_metrics() {
+          printf '%s\n' \
+              "# HELP ${M}_success Whether the most recent {{ pg_backup_label }} dump succeeded (1 = yes, 0 = no)." \
+              "# TYPE ${M}_success gauge" \
+              "${M}_success $1" \
+              "# HELP ${M}_last_run_timestamp_seconds Unix time of the most recent dump attempt." \
+              "# TYPE ${M}_last_run_timestamp_seconds gauge" \
+              "${M}_last_run_timestamp_seconds $(date +%s)" \
+              "# HELP ${M}_last_success_timestamp_seconds Unix time of the last dump that passed verification. 0 = never." \
+              "# TYPE ${M}_last_success_timestamp_seconds gauge" \
+              "${M}_last_success_timestamp_seconds ${LAST_SUCCESS}" \
+              "# HELP ${M}_size_bytes Compressed size of the last verified dump." \
+              "# TYPE ${M}_size_bytes gauge" \
+              "${M}_size_bytes ${LAST_SIZE}" \
+              > "${METRICS_FILE}.tmp"
+          chmod 0644 "${METRICS_FILE}.tmp"
+          mv "${METRICS_FILE}.tmp" "$METRICS_FILE"
+      }
+
+      fail() {
+          log_message "ERROR: $1"
+          write_metrics 0
+          exit 1
+      }
+
+      on_error() {
+          local rc=$?
+          set +e
+          log_message "ERROR: dump failed with exit $rc at line $1"
+          write_metrics 0
+          exit "$rc"
+      }
+
+      trap 'on_error $LINENO' ERR
+
+      exec 9>"$LOCK_FILE"
+      flock -w 300 9 || fail "another dump held $LOCK_FILE for 5 minutes"
+
+      findmnt --noheadings --mountpoint /mnt/backups >/dev/null 2>&1 \
+          || fail "/mnt/backups is not a mounted filesystem"
+      [ "$(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$CONTAINER" 2>/dev/null)" = "true" ] \
+          || fail "$CONTAINER is not running"
+
+      log_message "Dumping $CONTAINER to $OUT"
+      docker exec "$CONTAINER" {{ pg_backup_command }} | gzip -6 > "$OUT.tmp"
+
+      gzip -t "$OUT.tmp" || fail "the dump is not valid gzip"
+      grep -q "{{ pg_backup_marker }}" <<<"$(gzip -dc "$OUT.tmp" | tail -n 5)" \
+          || fail "the dump is truncated (no completion marker)"
+      SIZE="$(stat -c %s "$OUT.tmp")"
+      [ "$SIZE" -ge "$MIN_BYTES" ] || fail "the dump is only $SIZE bytes (minimum $MIN_BYTES)"
+
+      chmod 0600 "$OUT.tmp"
+      mv "$OUT.tmp" "$OUT"
+      LAST_SUCCESS="$(date +%s)"
+      LAST_SIZE="$SIZE"
+      log_message "Verified dump: $SIZE bytes"
+
+      find "$DEST" -maxdepth 1 -type f -name '{{ pg_backup_name }}_*.sql.gz' | sort -r | tail -n "+$((RETAIN + 1))" \
+          | while IFS= read -r old; do
+              log_message "Removing old dump: $old"
+              rm -f "$old"
+          done
+
+      write_metrics 1
+      log_message "{{ pg_backup_label }} backup finished successfully"
+
+- name: Create the {{ pg_backup_label }} backup log file
+  file:
+    path: "/var/log/backup-{{ pg_backup_name }}.log"
+    state: touch
+    owner: root
+    group: root
+    mode: "0644"
+    modification_time: preserve
+    access_time: preserve
+
+- name: Rotate the {{ pg_backup_label }} backup log
+  copy:
+    dest: "/etc/logrotate.d/backup-{{ pg_backup_name }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      /var/log/backup-{{ pg_backup_name }}.log {
+          monthly
+          rotate 6
+          compress
+          missingok
+          notifempty
+      }
+
+# daytime slots survive night power-offs
+- name: Schedule the {{ pg_backup_label }} backup
+  cron:
+    name: "{{ pg_backup_label }} backup"
+    minute: "{{ pg_backup_minute }}"
+    hour: "0,6,12,18"
+    job: "/usr/local/bin/backup-{{ pg_backup_name }}.sh >> /var/log/backup-{{ pg_backup_name }}.log 2>&1"
+    user: root
+
+- name: Check whether the {{ pg_backup_label }} is already running
+  community.docker.docker_container_info:
+    name: "{{ pg_backup_container }}"
+  register: pg_backup_before
+  no_log: "{{ hide_secrets }}"
+
+# every run, so an image bump can never touch an undumped database
+- name: Back up the {{ pg_backup_label }} before changing any container
+  shell: "set -o pipefail; /usr/local/bin/backup-{{ pg_backup_name }}.sh 2>&1 | tee -a /var/log/backup-{{ pg_backup_name }}.log"
+  args:
+    executable: /bin/bash
+  when: pg_backup_before.exists and pg_backup_before.container.State.Running
+  changed_when: true
