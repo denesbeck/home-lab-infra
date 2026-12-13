@@ -224,6 +224,14 @@ ansible-playbook playbooks/cloudwatch-agent.yml
 
 > **Immich login:** `keycloak.yml` creates the `immich` OIDC client; Immich's side is set in its UI (Administration → Settings → Authentication → OAuth) with issuer `https://<keycloak-host>/realms/home-lab`, client `immich` and the secret from `vars/keycloak.yml`, auto-register off. A Keycloak user is linked to the Immich user with the same email on first login. Password login off locks out everyone, admin included; to get it back over SSH: `docker exec immich-server immich-admin enable-password-login`.
 
+> **Immich upgrade:** Immich is pinned and not in `update-images.yml`, because some releases require manual steps.
+> 1. Read the release notes for every version you skip, especially breaking changes.
+> 2. Compare the release's `docker-compose.yml` with `vars/containers.yml`: if its Valkey or Postgres image changed, copy the new tag and digest.
+> 3. Bump `immich_server_image` and `immich_ml_image` (always the same tag).
+> 4. `ansible-playbook playbooks/immich.yml --ask-become-pass`: it dumps the database first, recreates the containers, waits for the server and fails if the running version isn't the pinned one.
+>
+> To roll back, restore the pre-upgrade dump from `/mnt/backups/immich-db` before starting the old version: database migrations only go forward.
+
 > **Note:** Pi-hole, Immich, Jellyfin, Tailscale, Vaultwarden, Keycloak, UPS Monitor, Vaultwarden backup, off-site backup, and CloudWatch agent are not included in `main.yml` and must be run separately.
 
 ### Utility tasks

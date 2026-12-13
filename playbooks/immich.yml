@@ -185,3 +185,17 @@
       until: immich_ping.status == 200
       retries: 30
       delay: 5
+
+    - name: Get the running Immich version
+      uri:
+        url: "http://127.0.0.1:{{ immich_port }}/api/server/version"
+      register: immich_version
+
+    - name: Check that Immich runs the pinned version
+      assert:
+        that: immich_running_version == immich_pinned_version
+        fail_msg: "Immich reports {{ immich_running_version }}, but {{ immich_pinned_version }} is pinned ({{ immich_server_image }})"
+        success_msg: "Immich {{ immich_running_version }}"
+      vars:
+        immich_running_version: "{{ [immich_version.json.major, immich_version.json.minor, immich_version.json.patch] | map('string') | join('.') }}"
+        immich_pinned_version: "{{ immich_server_image.split('@')[0].split(':')[-1] | regex_replace('^v', '') }}"
