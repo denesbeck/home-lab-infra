@@ -1,13 +1,9 @@
-# config files
 config
 
-# inventory
 inventory
 
-# variables
 vars
 
-# ansible.log and ansible.cfg
 ansible.*
 
 # terraform
@@ -23,6 +19,5 @@ terraform/vaultwarden-dr/*.tfplan
 terraform/vaultwarden-dr/terraform.tfvars
 terraform/vaultwarden-dr/lambda/*.zip
 
-# python bytecode
 __pycache__/
 *.pyc

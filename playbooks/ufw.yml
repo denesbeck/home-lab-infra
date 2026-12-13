@@ -38,7 +38,6 @@
         interface: tailscale0
         direction: in
 
-    # let containers reach Pi-hole on the host
     - name: Allow container DNS queries to Pi-hole on the Docker bridges
       ufw:
         rule: allow

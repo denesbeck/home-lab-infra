@@ -12,7 +12,6 @@
     keycloak_events_expiration: 2592000
     keycloak_auth_header:
       Authorization: "Bearer {{ keycloak_token.json.access_token }}"
-    # -e show_secrets=true to see task results that carry secrets
     hide_secrets: "{{ not (show_secrets | default(false) | bool) }}"
     backup_metrics_dir: /var/lib/node-exporter/textfile
 

@@ -7,7 +7,6 @@
     - ../vars/containers.yml
 
   vars:
-    # -e show_secrets=true to see task results that carry secrets
     hide_secrets: "{{ not (show_secrets | default(false) | bool) }}"
 
   tasks:

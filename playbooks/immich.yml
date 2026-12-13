@@ -8,7 +8,6 @@
     - ../vars/containers.yml
 
   vars:
-    # -e show_secrets=true to see task results that carry secrets
     hide_secrets: "{{ not (show_secrets | default(false) | bool) }}"
     backup_metrics_dir: /var/lib/node-exporter/textfile
     immich_db_env:
@@ -173,7 +172,6 @@
         env: "{{ immich_db_env }}"
         volumes:
           - "{{ immich_data_path }}:/data"
-          # writable lets emptying the trash delete originals and adds .xmp sidecars on edits
           - "{{ immich_photos_path }}:/mnt/photos{{ ':ro' if immich_photos_read_only | default(true) | bool else '' }}"
           - /etc/localtime:/etc/localtime:ro
       no_log: "{{ hide_secrets }}"
