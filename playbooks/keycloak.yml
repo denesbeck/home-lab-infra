@@ -349,6 +349,7 @@
         redirect_uris:
           - "{{ keycloak_immich_url }}/auth/login"
           - "{{ keycloak_immich_url }}/user-settings"
+          - app.immich:///oauth-callback
         attributes:
           pkce.code.challenge.method: S256
       no_log: "{{ hide_secrets }}"
