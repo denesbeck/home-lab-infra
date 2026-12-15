@@ -313,6 +313,20 @@
           - providerId: deny-access-authenticator
             requirement: REQUIRED
 
+    - name: Get the user's ID
+      uri:
+        url: "{{ keycloak_admin_users_url }}?username={{ keycloak_user_username | urlencode }}&exact=true"
+        headers: "{{ keycloak_auth_header }}"
+      register: keycloak_user_lookup
+      no_log: "{{ hide_secrets }}"
+
+    - name: Get the user's linked identities
+      uri:
+        url: "{{ keycloak_admin_users_url }}/{{ keycloak_user_lookup.json[0].id }}/federated-identity"
+        headers: "{{ keycloak_auth_header }}"
+      register: keycloak_user_links
+      no_log: "{{ hide_secrets }}"
+
     - name: Create the GitHub identity provider and link the user
       when: keycloak_github_client_id | length > 0
       block:
@@ -329,20 +343,6 @@
               clientId: "{{ keycloak_github_client_id }}"
               clientSecret: "{{ keycloak_github_client_secret }}"
               syncMode: IMPORT
-
-        - name: Get the user's ID
-          uri:
-            url: "{{ keycloak_admin_users_url }}?username={{ keycloak_user_username | urlencode }}&exact=true"
-            headers: "{{ keycloak_auth_header }}"
-          register: keycloak_user_lookup
-          no_log: "{{ hide_secrets }}"
-
-        - name: Get the user's linked identities
-          uri:
-            url: "{{ keycloak_admin_users_url }}/{{ keycloak_user_lookup.json[0].id }}/federated-identity"
-            headers: "{{ keycloak_auth_header }}"
-          register: keycloak_user_links
-          no_log: "{{ hide_secrets }}"
 
         - name: Link the user to their GitHub account
           uri:
@@ -385,6 +385,24 @@
           clientSecret: "{{ keycloak_google_client_secret }}"
           syncMode: IMPORT
       when: keycloak_google_client_id | default('') | length > 0
+      no_log: "{{ hide_secrets }}"
+
+    - name: Link the user to their Google account
+      uri:
+        url: "{{ keycloak_admin_users_url }}/{{ keycloak_user_lookup.json[0].id }}/federated-identity/google"
+        method: POST
+        headers: "{{ keycloak_auth_header }}"
+        body_format: json
+        body:
+          identityProvider: google
+          userId: "{{ keycloak_user_google_id }}"
+          userName: "{{ keycloak_user_username }}"
+        status_code: 204
+      when:
+        - keycloak_google_client_id | default('') | length > 0
+        - keycloak_user_google_id | default('') | length > 0
+        - keycloak_user_links.json | selectattr('identityProvider', 'equalto', 'google') | list | length == 0
+      changed_when: true
       no_log: "{{ hide_secrets }}"
 
     - name: Create the Google login users
