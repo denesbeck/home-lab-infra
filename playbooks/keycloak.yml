@@ -297,9 +297,6 @@
         realm: "{{ keycloak_realm }}"
         username: "{{ keycloak_user_username }}"
         enabled: true
-        required_actions:
-          - UPDATE_PASSWORD
-          - CONFIGURE_TOTP
         groups:
           - name: admins
             state: present

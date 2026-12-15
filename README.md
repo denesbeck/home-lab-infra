@@ -91,7 +91,7 @@ graph TD
 | **Filebrowser** | Docker | Web-based file manager (FileBrowser Quantum) |
 | **Jellyfin** | Docker | Media server |
 | **Vaultwarden** | Docker | Self-hosted Bitwarden-compatible password manager |
-| **Keycloak** | Docker | Identity provider (GitHub login with a local password + TOTP fallback) |
+| **Keycloak** | Docker | Identity provider (GitHub and Google login) |
 | **Immich** | Docker | Photo and video library over `/mnt/photos` (timeline, search, faces, duplicates) |
 | **NGINX** | Native | Reverse proxy with SSL for all services |
 | **Samba** | Native | SMB3 file sharing |
