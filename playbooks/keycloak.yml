@@ -258,6 +258,35 @@
         otp_policy_digits: 6
         otp_policy_period: 30
 
+    - name: Get the home-lab user profile
+      uri:
+        url: "{{ keycloak_admin_url }}/admin/realms/{{ keycloak_realm }}/users/profile"
+        headers: "{{ keycloak_auth_header }}"
+      register: keycloak_profile
+      no_log: "{{ hide_secrets }}"
+
+    # Immich and the Google login link accounts by email, so users must not change their own
+    - name: Let only admins change email addresses
+      uri:
+        url: "{{ keycloak_admin_url }}/admin/realms/{{ keycloak_realm }}/users/profile"
+        method: PUT
+        headers: "{{ keycloak_auth_header }}"
+        body_format: json
+        body: >-
+          {%- set attributes = [] -%}
+          {%- for a in keycloak_profile.json.attributes -%}
+          {%- if a.name == 'email' -%}
+          {%- set _ = attributes.append(a | combine({'permissions': {'edit': ['admin']}}, recursive=true)) -%}
+          {%- else -%}
+          {%- set _ = attributes.append(a) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ keycloak_profile.json | combine({'attributes': attributes}) }}
+      when: >-
+        (keycloak_profile.json.attributes | selectattr('name', 'equalto', 'email') | first).permissions.edit != ['admin']
+      changed_when: true
+      no_log: "{{ hide_secrets }}"
+
     - name: Create the admins group
       community.general.keycloak_group:
         realm: "{{ keycloak_realm }}"
@@ -329,6 +358,47 @@
           when: keycloak_user_links.json | selectattr('identityProvider', 'equalto', 'github') | list | length == 0
           changed_when: true
           no_log: "{{ hide_secrets }}"
+
+    # Google verifies emails, so a first Google login links to the user with that email; unknown emails fail
+    - name: Create the link-by-email first login flow
+      community.general.keycloak_authentication:
+        realm: "{{ keycloak_realm }}"
+        alias: link existing users by email
+        providerId: basic-flow
+        authenticationExecutions:
+          - providerId: idp-detect-existing-broker-user
+            requirement: REQUIRED
+          - providerId: idp-auto-link
+            requirement: REQUIRED
+
+    - name: Create the Google identity provider
+      community.general.keycloak_identity_provider:
+        realm: "{{ keycloak_realm }}"
+        alias: google
+        display_name: Google
+        provider_id: google
+        enabled: true
+        trust_email: true
+        first_broker_login_flow_alias: link existing users by email
+        config:
+          clientId: "{{ keycloak_google_client_id }}"
+          clientSecret: "{{ keycloak_google_client_secret }}"
+          syncMode: IMPORT
+      when: keycloak_google_client_id | default('') | length > 0
+      no_log: "{{ hide_secrets }}"
+
+    - name: Create the Google login users
+      community.general.keycloak_user:
+        realm: "{{ keycloak_realm }}"
+        username: "{{ item.username }}"
+        email: "{{ item.email }}"
+        email_verified: true
+        first_name: "{{ item.first_name | default(omit) }}"
+        last_name: "{{ item.last_name | default(omit) }}"
+        enabled: true
+      loop: "{{ keycloak_google_users | default([]) }}"
+      loop_control:
+        label: "{{ item.username }}"
 
     - name: Create the Immich client
       community.general.keycloak_client:

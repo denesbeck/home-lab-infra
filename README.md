@@ -247,7 +247,7 @@ All variable files live in `vars/` and are gitignored. You need to create these 
 | `vars/tailscale.yml` | Auth key, advertised routes |
 | `vars/containers.yml` | Container names and image tags for all Docker services |
 | `vars/pihole.yml` | DNS config, local DNS records, ports |
-| `vars/keycloak.yml` | Hostname, realm, Ansible bootstrap client secret, master admin and its initial password, DB password, realm username, GitHub OAuth app client ID/secret, Immich URL and OIDC client secret |
+| `vars/keycloak.yml` | Hostname, realm, Ansible bootstrap client secret, master admin and its initial password, DB password, realm username, GitHub and Google OAuth client IDs/secrets, Immich URL and OIDC client secret, Google login users |
 | `vars/immich.yml` | LV name and size, paths, DB password, resource limits |
 | `vars/jellyfin.yml` | Timezone, paths, resource limits |
 | `vars/qbittorrent.yml` | Ports, paths, timezone |
@@ -371,6 +371,8 @@ Immich runs over `/mnt/photos` as an external library, reachable from the LAN an
 ```bash
 docker exec immich-server immich-admin enable-password-login
 ```
+
+**Google login:** only allowed emails can log in with Google. Add the person to `keycloak_google_users` with their Google email and run `keycloak.yml`; their first Google login links to that user, any other Google account is refused, and only admins can change emails. Away from home, Immich needs Tailscale. In Immich, create a user with the same email and a storage quota of 0 (uploads would land on the non-backed-up `/mnt/immich`), then share your library with them under Account Settings → Partner Sharing.
 
 **Upgrade:** Immich is pinned and not in `update-images.yml`, because some releases require manual steps.
 
