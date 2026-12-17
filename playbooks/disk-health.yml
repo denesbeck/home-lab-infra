@@ -157,9 +157,17 @@
               main()
           {% endraw %}
 
-    - name: Run disk health exporter every 10 minutes
+    - name: Run disk health exporter hourly
       cron:
         name: "Disk health metrics"
-        minute: "*/10"
+        minute: "0"
         job: "{{ disk_health_script }} 2>&1 | logger -t disk-health"
+        state: present
+
+    # Avoids a false DiskHealthMetricsStale after a night powered off
+    - name: Run disk health exporter after boot
+      cron:
+        name: "Disk health metrics after boot"
+        special_time: reboot
+        job: "sleep 120; {{ disk_health_script }} 2>&1 | logger -t disk-health"
         state: present
