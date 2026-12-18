@@ -126,6 +126,7 @@ graph TD
 │   ├── jellyfin.yml         # Jellyfin media server container
 │   ├── keycloak.yml         # Keycloak + Postgres, realm, GitHub identity provider, DB dumps, health probe
 │   ├── monitoring.yml       # Prometheus/Grafana stack
+│   ├── network.yml          # Static IP on the ethernet port, wifi off, rollback guard
 │   ├── nginx.yml            # NGINX reverse proxy + SSL
 │   ├── pihole.yml           # Pi-hole DNS container
 │   ├── portainer.yml        # Portainer container
@@ -191,6 +192,7 @@ graph TD
 - Ansible installed on the control machine
 - SSH access to the target server (public key authentication)
 - A `vars/` directory populated with the required variable files (see [Variables](#variables))
+- A DHCP reservation in the router for the server's IP, bound to its ethernet MAC, so a fresh install comes up at the inventory address before `network.yml` pins it
 
 ## Usage
 
@@ -202,7 +204,7 @@ Run the master playbook to provision everything in the correct order:
 ansible-playbook playbooks/main.yml
 ```
 
-The master playbook executes in this order: system updates, volume mounts, Samba, Docker, NGINX, SSH hardening, UFW firewall, qBittorrent, Filebrowser (Quantum), backup, monitoring, disk health, and Portainer.
+The master playbook executes in this order: network, system updates, volume mounts, Samba, Docker, NGINX, SSH hardening, UFW firewall, qBittorrent, Filebrowser (Quantum), backup, monitoring, disk health, and Portainer.
 
 ### Individual services
 
@@ -258,6 +260,7 @@ All variable files live in `vars/` and are gitignored. You need to create these 
 | `vars/offsite-backup.yml` | Off-site S3 bucket/region, upload-only AWS credentials, age public key |
 | `vars/cloudwatch.yml` | Namespace, metric name, heartbeat interval |
 | `vars/ups-monitor.yml` | Router IP for ping monitoring |
+| `vars/network.yml` | Ethernet interface, static address, gateway, DNS servers |
 | `vars/disk-health.yml` | Label and serial of every disk that should be attached |
 
 ## Security

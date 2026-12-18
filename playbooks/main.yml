@@ -1,4 +1,5 @@
 ---
+- import_playbook: ./network.yml
 - import_playbook: ./update.yml
 - import_playbook: ./volumes.yml
 - import_playbook: ./samba.yml
