@@ -1,0 +1,143 @@
+---
+# Moves the server from wifi to ethernet with the same static IP; a boot-time guard restores wifi if ethernet fails.
+- name: Setup ethernet networking
+  hosts: all
+  become: true
+
+  vars_files:
+    - ../vars/network.yml
+
+  vars:
+    net_backup_dir: /root/netplan-wifi-backup
+    net_netplan_file: /etc/netplan/01-ethernet.yaml
+    net_wifi_netplan_file: /etc/netplan/50-cloud-init.yaml
+    net_guard_script: /usr/local/sbin/eth-guard.sh
+
+  tasks:
+    - name: Bring up the ethernet link
+      command: ip link set {{ net_interface }} up
+      changed_when: false
+
+    - name: Wait for a cable on the ethernet port
+      command: cat /sys/class/net/{{ net_interface }}/carrier
+      register: carrier
+      until: carrier.stdout == "1"
+      retries: 15
+      delay: 1
+      failed_when: false
+      changed_when: false
+
+    - name: Stop if no cable is detected
+      fail:
+        msg: "No cable detected on {{ net_interface }}. Nothing was changed."
+      when: carrier.stdout != "1"
+
+    - name: Back up the wifi netplan config
+      command: cp -a /etc/netplan {{ net_backup_dir }}
+      args:
+        creates: "{{ net_backup_dir }}"
+
+    - name: Write the ethernet netplan config
+      copy:
+        dest: "{{ net_netplan_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          network:
+            version: 2
+            renderer: networkd
+            ethernets:
+              {{ net_interface }}:
+                dhcp4: false
+                dhcp6: true
+                addresses: [{{ net_address }}]
+                routes:
+                  - to: default
+                    via: {{ net_gateway }}
+                nameservers:
+                  addresses: {{ net_nameservers | to_json }}
+      register: netplan_config
+
+    - name: Remove the wifi netplan config
+      file:
+        path: "{{ net_wifi_netplan_file }}"
+        state: absent
+      register: wifi_config
+
+    - name: Stop cloud-init from rewriting the network config
+      copy:
+        dest: /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg
+        content: "network: {config: disabled}\n"
+        mode: "0644"
+
+    - name: Validate the netplan config
+      command: netplan generate
+      changed_when: false
+
+    - name: Switch over with a rollback guard
+      when: netplan_config.changed or wifi_config.changed
+      block:
+        - name: Deploy the rollback guard script
+          copy:
+            dest: "{{ net_guard_script }}"
+            mode: "0755"
+            content: |
+              #!/bin/bash
+              sleep 180
+              if ping -c 3 -W 2 -I {{ net_interface }} {{ net_gateway }} >/dev/null 2>&1; then
+                  logger -t eth-guard "ethernet OK"
+                  systemctl disable eth-guard.service
+                  exit 0
+              fi
+              logger -t eth-guard "ethernet FAILED, restoring wifi"
+              rm -f {{ net_netplan_file }}
+              cp -a {{ net_backup_dir }}/{{ net_wifi_netplan_file | basename }} {{ net_wifi_netplan_file }}
+              systemctl disable eth-guard.service
+              systemctl reboot
+
+        - name: Deploy the rollback guard service
+          copy:
+            dest: /etc/systemd/system/eth-guard.service
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=Restore wifi if ethernet fails after the switch-over
+              After=network.target
+
+              [Service]
+              Type=simple
+              ExecStart={{ net_guard_script }}
+
+              [Install]
+              WantedBy=multi-user.target
+
+        - name: Enable the rollback guard
+          systemd:
+            name: eth-guard.service
+            enabled: true
+            daemon_reload: true
+
+        - name: Reboot onto ethernet
+          reboot:
+            reboot_timeout: 900
+
+        - name: Wait for the guard to finish
+          command: systemctl is-enabled eth-guard.service
+          register: guard
+          until: guard.stdout == "disabled"
+          retries: 30
+          delay: 10
+          failed_when: false
+          changed_when: false
+
+        - name: Check the address is on ethernet
+          command: ip -4 -br addr show {{ net_interface }}
+          register: eth_addr
+          changed_when: false
+
+        - name: Fail if the guard rolled back to wifi
+          assert:
+            that: net_address.split('/')[0] in eth_addr.stdout
+            fail_msg: "Ethernet failed and the guard restored wifi. Check `journalctl -t eth-guard -b -1`."
+            success_msg: "Server is on ethernet at {{ net_address }}"
