@@ -108,7 +108,7 @@ graph TD
 ├── inventory/
 │   └── hosts.ini            # Single-host inventory
 ├── playbooks/               # Service playbooks
-│   ├── archive/             # Retired playbooks, kept for reference (Samba)
+│   ├── archive/             # Retired playbooks, kept for reference (Samba, original Filebrowser)
 │   ├── main.yml             # Master orchestrator
 │   ├── backup.yml           # Local snapshots of photos + private, with rotation
 │   ├── backup-vaultwarden.yml # Vaultwarden S3 backup
@@ -117,7 +117,6 @@ graph TD
 │   ├── disk-health.yml      # Disk presence + SMART metrics for Prometheus
 │   ├── docker.yml           # Docker CE installation
 │   ├── docker-watchdog.yml  # Docker daemon self-heal + Pi-hole DNS check
-│   ├── filebrowser.yml      # Original Filebrowser container (superseded, kept for rollback)
 │   ├── filebrowser-quantum.yml # FileBrowser Quantum container (password + enforced 2FA)
 │   ├── immich.yml           # Immich photo library over /mnt/photos
 │   ├── jellyfin.yml         # Jellyfin media server container
@@ -164,7 +163,6 @@ graph TD
 │   └── update-packages.yml
 └── vars/                    # Variables (gitignored, contains secrets)
     ├── certbot.yml
-    ├── filebrowser.yml
     ├── filebrowser-quantum.yml
     ├── fstab.yml
     ├── containers.yml       # Container names and image tags (shared by all service playbooks)
@@ -249,7 +247,6 @@ All variable files live in `vars/` and are gitignored. You need to create these 
 | `vars/immich.yml` | LV name and size, paths, DB password, resource limits |
 | `vars/jellyfin.yml` | Timezone, paths, resource limits |
 | `vars/qbittorrent.yml` | Ports, paths, timezone |
-| `vars/filebrowser.yml` | Paths |
 | `vars/filebrowser-quantum.yml` | Paths, admin username, JWT and TOTP secrets |
 | `vars/portainer.yml` | Data path |
 | `vars/vaultwarden.yml` | Data path, port, AWS credentials, S3 bucket/region |

@@ -1,10 +1,11 @@
+# Replaced by filebrowser-quantum.yml on 2026-12-01, kept for reference.
 ---
 - name: Set up Filebrowser container
   hosts: all
   become: true
   vars_files:
-    - ../vars/filebrowser.yml
-    - ../vars/containers.yml
+    - ../../vars/filebrowser.yml
+    - ../../vars/containers.yml
 
   tasks:
     - name: Create necessary directories for Filebrowser container
