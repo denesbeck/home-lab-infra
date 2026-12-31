@@ -22,11 +22,6 @@
         rule: allow
         port: "{{ ssh_port }}"
 
-    - name: Allow SMB port 445
-      ufw:
-        rule: allow
-        port: 445
-
     - name: Allow Nginx Full
       ufw:
         rule: allow

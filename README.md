@@ -51,7 +51,6 @@ graph TD
         end
 
         subgraph Native Services
-            F1[Samba<br/>SMB3 file sharing]
             F2[UPS Monitor<br/>power outage detection]
         end
 
@@ -75,7 +74,6 @@ graph TD
     E5 --> G1 & G2 & G3 & G5
     E6 --> G3
     E4 --> G5
-    F1 --> G1 & G2 & G3
     E8 --> H
 ```
 
@@ -94,7 +92,6 @@ graph TD
 | **Keycloak** | Docker | Identity provider (GitHub and Google login) |
 | **Immich** | Docker | Photo and video library over `/mnt/photos` (timeline, search, faces, duplicates) |
 | **NGINX** | Native | Reverse proxy with SSL for all services |
-| **Samba** | Native | SMB3 file sharing |
 | **Tailscale** | Native | VPN with subnet routing for remote access |
 | **UPS Monitor** | Native | Ping-based power outage detection with graceful shutdown |
 
@@ -105,13 +102,13 @@ graph TD
 ├── config/                  # Jinja2 templates
 │   ├── cloudflare.ini.j2    # Certbot Cloudflare DNS credentials
 │   ├── nginx.conf.j2        # NGINX reverse proxy virtual hosts
-│   ├── smb.conf.j2          # Samba shares configuration
 │   └── ssh.j2               # Hardened sshd_config
 ├── docs/                    # Documentation
 │   └── tailscale.md         # Tailscale subnet routing architecture
 ├── inventory/
 │   └── hosts.ini            # Single-host inventory
 ├── playbooks/               # Service playbooks
+│   ├── archive/             # Retired playbooks, kept for reference (Samba)
 │   ├── main.yml             # Master orchestrator
 │   ├── backup.yml           # Local snapshots of photos + private, with rotation
 │   ├── backup-vaultwarden.yml # Vaultwarden S3 backup
@@ -130,7 +127,6 @@ graph TD
 │   ├── nginx.yml            # NGINX reverse proxy + SSL
 │   ├── pihole.yml           # Pi-hole DNS container
 │   ├── portainer.yml        # Portainer container
-│   ├── samba.yml            # Samba file sharing
 │   ├── ssh.yml              # SSH hardening
 │   ├── tailscale.yml        # Tailscale VPN
 │   ├── qbittorrent.yml      # qBittorrent container
@@ -204,7 +200,7 @@ Run the master playbook to provision everything in the correct order:
 ansible-playbook playbooks/main.yml
 ```
 
-The master playbook executes in this order: network, system updates, volume mounts, Samba, Docker, NGINX, SSH hardening, UFW firewall, qBittorrent, Filebrowser (Quantum), backup, monitoring, disk health, and Portainer.
+The master playbook executes in this order: network, system updates, volume mounts, Docker, NGINX, SSH hardening, UFW firewall, qBittorrent, Filebrowser (Quantum), backup, monitoring, disk health, and Portainer.
 
 ### Individual services
 
@@ -276,9 +272,9 @@ ext4 volumes on LVM, mounted via fstab:
 
 | Mount Point | Purpose |
 |---|---|
-| `/mnt/private` | Private files (Samba + Filebrowser) |
-| `/mnt/photos` | Photos (Samba + Filebrowser + backup source) |
-| `/mnt/movies` | Media library (Samba + Jellyfin + Filebrowser) |
+| `/mnt/private` | Private files (Filebrowser) |
+| `/mnt/photos` | Photos (Filebrowser + Immich + backup source) |
+| `/mnt/movies` | Media library (Jellyfin + Filebrowser) |
 | `/mnt/downloads` | qBittorrent downloads (Filebrowser) |
 | `/mnt/backups` | Local snapshots and Immich/Keycloak database dumps, on a different disk than their sources |
 | `/mnt/immich` | Immich thumbnails and previews (regenerable, not backed up) |

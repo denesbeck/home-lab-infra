@@ -1,8 +1,9 @@
+# Retired 2026-12-31, kept for reference (UFW no longer opens port 445).
 - name: Install and configure Samba
   hosts: all
   become: true
   tasks:
-    - import_tasks: ../tasks/update-packages.yml
+    - import_tasks: ../../tasks/update-packages.yml
 
     - name: Install Samba package
       apt:
@@ -23,7 +24,7 @@
         create_home: false
         shell: /usr/sbin/nologin
 
-    - import_tasks: ../tasks/generate-password.yml
+    - import_tasks: ../../tasks/generate-password.yml
 
     - name: Add samba user with generated password
       expect:
@@ -48,7 +49,7 @@
 
     - name: Configure smb.conf with custom settings
       template:
-        src: ../config/smb.conf.j2
+        src: ../../config/smb.conf.j2
         dest: /etc/samba/smb.conf
       notify:
         - Restart samba

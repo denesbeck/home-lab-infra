@@ -1,0 +1,40 @@
+# Applied 2026-12-31, kept for reference.
+- name: Remove Samba
+  hosts: all
+  become: true
+  tasks:
+    - name: Remove the SMB firewall rule
+      ufw:
+        rule: allow
+        port: 445
+        delete: true
+
+    - name: Purge Samba packages
+      apt:
+        name:
+          - samba
+          - samba-common-bin
+          - samba-common
+        state: absent
+        purge: true
+
+    - name: Remove samba user
+      user:
+        name: smbuser
+        state: absent
+
+    - name: Remove samba group
+      group:
+        name: smbgroup
+        state: absent
+
+    - name: Remove leftover Samba files
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/samba
+        - /etc/logrotate.d/samba
+        - /var/lib/samba
+        - /var/cache/samba
+        - /var/log/samba
