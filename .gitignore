@@ -21,3 +21,5 @@ terraform/vaultwarden-dr/lambda/*.zip
 
 __pycache__/
 *.pyc
+
+.DS_Store
